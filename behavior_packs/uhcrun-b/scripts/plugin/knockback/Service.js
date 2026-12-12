@@ -6,10 +6,7 @@ class Service {
    applyKnockback = (victim, attacker) => {
       if (!victim?.isValid || !attacker?.isValid) return false;
 
-      const now = system.currentTick;
-      const last = model.kbThrottle.get(victim.id) ?? -model.KB_WINDOW_TICKS;
-      if (now - last < model.KB_WINDOW_TICKS) return false;
-      model.kbThrottle.set(victim.id, now);
+      if (!model.cooldown.ready(victim.id, system.currentTick)) return false;
 
       const vLoc = victim.location;
       const aLoc = attacker.location;

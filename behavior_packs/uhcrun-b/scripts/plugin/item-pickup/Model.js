@@ -1,3 +1,5 @@
+import { OpQueue } from '../../shared/OpQueue.js';
+
 class Model {
     SMELT = Object.freeze({
         'minecraft:raw_iron': 'minecraft:iron_ingot',
@@ -8,7 +10,7 @@ class Model {
     SMELT_TYPES = new Set(Object.keys(this.SMELT));
 
     PENDING_MAX = 32;
-    pendingList = [];
+    pendingList = new OpQueue();
     flushScheduled = false;
 }
 

@@ -1,6 +1,6 @@
 import { system } from '@minecraft/server';
 import { enqueueBroadcast, enqueuePlayerSound } from '../../shared/MessageBatcher.js';
-import { dynamicToast, logError, logWarn } from '../../shared/Util.js';
+import { dynamicToast, logError, logWarn, stripColors } from '../../shared/Util.js';
 import { allPlayersCache } from '../cache/State_Cache.js';
 import { MULTI_TIMEOUT_TICKS, firstBloodDone, kdHistoryObj, setFirstBloodDone } from '../match/State_Game.js';
 
@@ -54,7 +54,7 @@ export function handleMultiKill(killer) {
    const info = MULTI_KILL_DATA[count];
    if (!info) return;
    try {
-      const safeName = killer.name.replace(/§./g, '');
+      const safeName = stripColors(killer.name);
       const message = info.text + ' §7| §f' + safeName;
       enqueueBroadcast(dynamicToast(message, 'textures/ui/icons/icon_multiplayer'));
       enqueueBroadcast(message);
@@ -84,8 +84,8 @@ export function handleFirstBlood(killer, victim) {
 
    setFirstBloodDone(true);
    try {
-      const safeKiller = killer.name.replace(/§./g, '');
-      const safeVictim = victim.name.replace(/§./g, '');
+      const safeKiller = stripColors(killer.name);
+      const safeVictim = stripColors(victim.name);
       const message = '§cFIRST BLOOD §7| ' + safeKiller + ' > §f' + safeVictim;
       enqueueBroadcast(dynamicToast(message, 'textures/ui/friend_glyph_desaturated'));
       enqueueBroadcast(message);

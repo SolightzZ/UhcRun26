@@ -1,4 +1,4 @@
-import { logError } from '../shared/Util.js';
+import { logError, logWarn } from '../shared/Util.js';
 
 class CacheRegistry {
    #entries = [];
@@ -6,10 +6,17 @@ class CacheRegistry {
    // ลงทะเบียนอินสแตนซ์แคชเพื่อการล้างข้อมูลจากส่วนกลาง
    register(name, cache) {
       if (!cache || typeof cache.cleanup !== 'function') {
-         logError('CacheRegistry', `Cannot register "${name}": missing cleanup() method`);
+         logWarn('CacheRegistry', `Cannot register "${name}": missing cleanup() method`);
          return;
       }
       this.#entries.push({ name, cache });
+   }
+
+   // ลบแคชที่ลงทะเบียนไว้ด้วยชื่อ (ใช้ตอนทดสอบหรือตอนเปลี่ยนชุดแคช)
+   unregister(name) {
+      for (let i = this.#entries.length - 1; i >= 0; i--) {
+         if (this.#entries[i].name === name) this.#entries.splice(i, 1);
+      }
    }
 
    // เรียกใช้ฟังก์ชัน cleanup(currentTick) ในแคชทั้งหมดที่ลงทะเบียนไว้

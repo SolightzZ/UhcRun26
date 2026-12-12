@@ -1,3 +1,4 @@
+import { createSoundCycle } from '../../shared/components/SoundCycle.js';
 import { LRUMap } from '../../shared/LRUMap.js';
 
 class Model {
@@ -24,7 +25,7 @@ class Model {
    doorLikeCache = new LRUMap(128);
 
    SHULKER_SOUNDS = ['mob.shulker.shoot', 'firework.blast', 'firework.large_blast', 'firework.twinkle'];
-   shulkerSoundIdx = 0;
+   soundCycle = createSoundCycle(this.SHULKER_SOUNDS);
 }
 
 export default new Model();

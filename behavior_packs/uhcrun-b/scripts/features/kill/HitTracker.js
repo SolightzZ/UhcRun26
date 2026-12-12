@@ -1,8 +1,8 @@
 import { system } from '@minecraft/server';
 import { playerCache } from '../cache/State_Cache.js';
+import { HIT_TIMEOUT_TICKS } from '../match/State_Game.js';
 
 export const hitRegistry = new Map();
-import { HIT_TIMEOUT_TICKS } from '../match/State_Game.js';
 
 export function getRecentHitEntry(victimId) {
    if (!victimId) return null;

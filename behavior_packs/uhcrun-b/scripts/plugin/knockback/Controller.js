@@ -2,7 +2,7 @@ import model from './Model.js';
 import service from './Service.js';
 
 class Controller {
-    onEntityHurt = ({ hurtEntity: victim, damageSource }) => {
+   onEntityHurt = ({ hurtEntity: victim, damageSource }) => {
       const attacker = damageSource?.damagingEntity;
 
       if (!victim?.isValid || !attacker?.isValid) return;
@@ -11,7 +11,7 @@ class Controller {
       service.applyKnockback(victim, attacker);
    };
 
-    onPlayerLeave = ({ playerId }) => {
+   onPlayerLeave = ({ playerId }) => {
       service.cleanup(playerId);
    };
 }

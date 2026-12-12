@@ -1,35 +1,16 @@
 import { system } from '@minecraft/server';
 import { getPlayerInventoryContainer } from '../../features/cache/CacheManager.js';
+import { wearHeldItem } from '../../shared/components/HeldItem.js';
 import { enqueuePlayerSound } from '../../shared/MessageBatcher.js';
 import model from './Model.js';
 import service from './Service.js';
 
 class Controller {
     applyRodDurabilityWear = (source) => {
-      const inv = getPlayerInventoryContainer(source);
-
-      if (!inv) return;
-
-      const slot = source.selectedSlotIndex;
-
-      const item = inv.getItem(slot);
-
-      if (item?.typeId !== 'minecraft:fishing_rod') return;
-
-      const dur = item.getComponent('minecraft:durability');
-
-      if (!dur) return;
-
-      const prev = dur.damage;
-      dur.damage = Math.min(dur.damage + 2, dur.maxDurability);
-
-      if (dur.damage >= dur.maxDurability) {
-         inv.setItem(slot, undefined);
-
-         enqueuePlayerSound(source, 'random.break');
-      } else if (dur.damage !== prev) {
-         inv.setItem(slot, item);
-      }
+      wearHeldItem(getPlayerInventoryContainer(source), source, 2, {
+         typeId: 'minecraft:fishing_rod',
+         logTag: 'Fishing',
+      });
    };
 
     onProjectileHitEntity = (ev) => {

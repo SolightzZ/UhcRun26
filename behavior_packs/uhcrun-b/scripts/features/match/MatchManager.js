@@ -1,23 +1,27 @@
 import { Difficulty, InputPermissionCategory, system, world } from '@minecraft/server';
 import { PVP_DELAY, PVP_TICK_BASE } from '../../constants/game.js';
 import { ctx } from '../../features/border/BorderState.js';
+import { clearVacuumCarts } from '../../features/death/DeathManager.js';
 import { spawnLeaderboardNPC } from '../../features/leaderboard/LeaderboardManager.js';
-import { enqueueBroadcast, enqueuePlayerSetActionBar, enqueuePlayerSound } from '../../shared/MessageBatcher.js';
-import { dynamicToast, getOverworld, logError, setAdventure, setSurvival, SND_PLING } from '../../shared/Util.js';
 import { enqueueRemoveEffect } from '../../shared/AddEffectBatcher.js';
+import { batchPlayers } from '../../shared/BatchPlayers.js';
+import { enqueueBroadcast, enqueuePlayerSetActionBar, enqueuePlayerSound } from '../../shared/MessageBatcher.js';
+import { warnSlowTick } from '../../shared/Debug.js';
+import { dynamicToast, getOverworld, logError, nowMs, safeTask, setAdventure, setSurvival, SND_PLING } from '../../shared/Util.js';
 import BlockFiller from '../block-filler/BlockFiller.js';
 import BorderManager from '../border/BorderManager.js';
 import { icons, MinecraftColor, renderCache, ticks } from '../border/BorderState.js';
 import { refreshPlayerCaches } from '../cache/CacheManager.js';
 import { allPlayersCache, uhcPlayersCache } from '../cache/State_Cache.js';
+import { resetAnnouncer } from '../kill/KillAnnouncer.js';
 import { flushIfDirty, recordGamesPlayed, recordPlacement, recordWin } from '../rank/RankData.js';
 import { refreshScoreboardUI } from '../stats/ScoreboardManager.js';
-import { resetAnnouncer } from '../kill/KillAnnouncer.js';
-import { TEAM_LOOKUP, setAliveTeamDirtyHandler } from '../team/State_Team.js';
+import { flushStatsNow } from '../stats/StatsManager.js';
+import { setAliveTeamDirtyHandler, TEAM_LOOKUP } from '../team/State_Team.js';
 import {
    getCachedPlayers,
-   getPlayerTeam,
    getPlayersByTeam,
+   getPlayerTeam,
    playerSetupAddItems,
    playerSetupApplyEndState,
    playerSetupApplyStartState,
@@ -38,9 +42,76 @@ const PVP_CD1 = PVP_TICK - 1;
 const actionBar = 25;
 const actionNum = 5;
 
+// Time per game loop run. The loop starts every `ticks` game ticks, so one run
+// may use at most about one tick of work (50 ms at 20 Hz) before the server
+// watchdog is at risk. These numbers show whether a run is near that limit, so
+// load shedding can be decided from measurements instead of guesses.
+const LOOP_SLOW_MS = 50;
+const LOOP_REPORT_RUNS = 60; // one summary line per minute
+
+const loopTiming = { runs: 0, total: 0, worst: 0, slow: 0 };
+// Only the summary prints (one line per minute). A line per tick filled the log
+// and cost a native call on the tick path, so per-run numbers stay in
+// loopTiming for getLoopTiming() instead.
+let loopMetricsEnabled = true;
+
+function resetLoopTiming() {
+   loopTiming.runs = 0;
+   loopTiming.total = 0;
+   loopTiming.worst = 0;
+   loopTiming.slow = 0;
+}
+
+function reportLoopTime(elapsed) {
+   if (!loopMetricsEnabled) return;
+   try {
+      loopTiming.runs++;
+      loopTiming.total += elapsed;
+      if (elapsed > loopTiming.worst) loopTiming.worst = elapsed;
+      if (elapsed > LOOP_SLOW_MS) loopTiming.slow++;
+
+      if (loopTiming.runs >= LOOP_REPORT_RUNS) {
+         const avg = loopTiming.total / loopTiming.runs;
+         console.log(`[UHC Loop] last ${loopTiming.runs} runs: avg ${avg.toFixed(2)} ms, worst ${loopTiming.worst.toFixed(2)} ms, ${loopTiming.slow} over ${LOOP_SLOW_MS} ms`);
+         resetLoopTiming();
+      }
+   } catch {
+      // A measurement must never break the loop.
+   }
+}
+
+/** Turn the per-run loop timing lines on or off (on by default). */
+export function setLoopMetricsEnabled(enabled) {
+   loopMetricsEnabled = enabled !== false;
+}
+
+/** Copy of the current timing window, for tests and commands. */
+export function getLoopTiming() {
+   return {
+      runs: loopTiming.runs,
+      avgMs: loopTiming.runs === 0 ? 0 : loopTiming.total / loopTiming.runs,
+      worstMs: loopTiming.worst,
+      slowRuns: loopTiming.slow,
+      slowLimitMs: LOOP_SLOW_MS,
+   };
+}
+
 const explosionLocPool = { x: 0, y: 0, z: 0 };
 const soundOptionsPlayers = { volume: 1, pitch: 1 };
 const soundOptionsExplode = { volume: 0.7, pitch: 0.9 };
+
+// Steps for shared/BatchPlayers.js. Module scope keeps a stable function
+// instead of a new closure on every call.
+function setupPlayerForMatch(player) {
+   playerSetupClearItemsKeepCompass(player);
+   playerSetupApplyStartState(player);
+}
+
+function resetPlayerForNewMatch(player) {
+   playerSetupClearEffects(player);
+   playerSetupApplyEndState(player);
+   playerSetupClearItemsKeepCompass(player);
+}
 
 class UhcMatchManager {
    startBars;
@@ -133,16 +204,52 @@ class UhcMatchManager {
             break;
 
          case 26:
-            for (let i = 0; i < players.length; i++) {
-               players[i].inputPermissions?.setPermissionCategory(InputPermissionCategory.Movement, true);
-               setSurvival(players[i]);
-               enqueueRemoveEffect(players[i], 'invisibility');
-               players[i].onScreenDisplay.setTitle('Good Luck, Have Fun');
-               this.playerSetupSpawnParticles(players[i]);
-            }
-
+            this.playerSetupReleasePlayers(players);
             enqueuePlayerSound(players, 'random.explode', soundOptionsExplode);
             break;
+      }
+   }
+
+   // Giving items costs several container calls per player, so 54 players in
+   // one tick can stutter. Players stay locked through the countdown, so the
+   // split over ticks changes nothing for them.
+   playerSetupGiveItems(players) {
+      batchPlayers(players, (player) => playerSetupAddItems(player), {
+         batchSize: 6,
+         intervalTicks: 1,
+         logTag: 'UHC',
+      });
+   }
+
+   // Tick 26 costs about 5 native calls per player, so 54 players in one tick
+   // can stutter. Spread the work over ticks while movement stays locked
+   // (locked since tick 1). The unlock is the last step and runs for every
+   // player in the same tick, so no player starts moving before another.
+   playerSetupReleasePlayers(players) {
+      batchPlayers(
+         players,
+         (player) => {
+            setSurvival(player);
+            enqueueRemoveEffect(player, 'invisibility');
+            player.onScreenDisplay.setTitle('Good Luck, Have Fun');
+            this.playerSetupSpawnParticles(player);
+         },
+         {
+            batchSize: 6,
+            intervalTicks: 1,
+            logTag: 'UHC',
+            onDone: () => this.playerSetupUnlockMovement(players),
+         },
+      );
+   }
+
+   playerSetupUnlockMovement(players) {
+      try {
+         for (let i = 0; i < players.length; i++) {
+            players[i]?.inputPermissions?.setPermissionCategory(InputPermissionCategory.Movement, true);
+         }
+      } catch (error) {
+         logError('UHC', 'Failed to unlock player movement', error);
       }
    }
 
@@ -175,10 +282,10 @@ class UhcMatchManager {
                world.gameRules.showCoordinates = true;
                world.gameRules.pvp = false;
                enqueueBroadcast('[UHC] Good Luck, Have Fun');
-               const uhcPlayers = uhcPlayersCache;
-               for (let i = 0; i < uhcPlayers.length; i++) {
-                   if (uhcPlayers[i]?.isValid) playerSetupAddItems(uhcPlayers[i]);
-               }
+               // Items are given over several ticks (see playerSetupGiveItems).
+               // Every player is still locked (movement off since this tick and
+               // unlocked only at tick 26), so the split gives no advantage.
+               this.playerSetupGiveItems(uhcPlayersCache.slice());
             });
             break;
          case PVP_WARN:
@@ -256,7 +363,9 @@ class UhcMatchManager {
       // Particles stay on the fast path but run every other loop run to
       // leave tick budget for damage + scoreboard work (watchdog safety).
       if (ctx.uhcTick % 2 === 0) {
+         const startedAt = nowMs();
          BorderManager.particleRendererTick(uhcPlayers);
+         warnSlowTick('Border', nowMs() - startedAt);
       }
    }
 
@@ -265,9 +374,12 @@ class UhcMatchManager {
    }
 
    gameLoopRun() {
+      resetLoopTiming();
       ctx.checkInterval = system.runInterval(() => {
+         if (this.#gameLoopGuard()) return;
+
+         const startedAt = nowMs();
          try {
-            if (this.#gameLoopGuard()) return;
             ctx.uhcTick++;
 
             if (ctx.uhcTick % 60 === 0 && ctx.teleportComplete) {
@@ -289,6 +401,8 @@ class UhcMatchManager {
             }
          } catch (error) {
             logError('UHC', 'Game loop error at tick ' + ctx.uhcTick, error);
+         } finally {
+            reportLoopTime(nowMs() - startedAt);
          }
       }, ticks);
    }
@@ -338,7 +452,7 @@ class UhcMatchManager {
 
       let time = 10;
 
-      ctx.countdownIntervalId = system.runInterval(() => {
+      ctx.countdownIntervalId = system.runInterval(safeTask('MatchEnd', () => {
          time--;
 
          if (time <= 5 && time > 0) {
@@ -353,7 +467,7 @@ class UhcMatchManager {
             setCountdownRunning(false);
             this.endGameUhc();
          }
-      }, 20);
+      }), 20);
    }
 
    triggerVictoryWin(winTag) {
@@ -424,6 +538,9 @@ class UhcMatchManager {
    startGameUhc() {
       if (ctx.isRunning) return;
 
+      // Defensive: a crashed/restarted match can leave tracked death carts
+      // behind; a new match must not inherit their hopper ticks.
+      clearVacuumCarts();
       this.#clearUhcCountdown();
       this.stopGameLoop();
       this.#initMatchContext();
@@ -467,21 +584,7 @@ class UhcMatchManager {
    setupPlayers() {
       const players = getCachedPlayers();
       if (!players.length) return;
-      this._batchSetupPlayers(players, 0, 6);
-   }
-
-   _batchSetupPlayers(players, index, batchSize) {
-      for (let i = 0; i < batchSize && index < players.length; i++, index++) {
-          const player = players[index];
-          if (!player?.isValid) continue;
-          playerSetupClearItemsKeepCompass(player);
-          playerSetupApplyStartState(player);
-      }
-      if (index < players.length) {
-         system.runTimeout(() => this._batchSetupPlayers(players, index, batchSize), 1);
-      } else {
-         refreshPlayerCaches();
-      }
+      batchPlayers(players, setupPlayerForMatch, { batchSize: 6, intervalTicks: 1, onDone: refreshPlayerCaches, logTag: 'MatchManager' });
    }
 
    endGameUhc() {
@@ -492,6 +595,7 @@ class UhcMatchManager {
       this.#clearUhcCountdown();
 
       flushIfDirty();
+      flushStatsNow();
 
       this.cleanupGameState();
       this.resetPlayerStates();
@@ -504,6 +608,7 @@ class UhcMatchManager {
       BorderManager.endSequenceReset();
       BorderManager.scoreboardClear();
       resetAnnouncer();
+      clearVacuumCarts();
       setGameRunningState(false);
       refreshScoreboardUI();
       BorderManager.resetContext(ctx);
@@ -512,16 +617,7 @@ class UhcMatchManager {
    resetPlayerStates() {
       const players = uhcPlayersCache;
       if (!players.length) return;
-      this._batchResetPlayerStates(players, 0, 10);
-   }
-
-   _batchResetPlayerStates(players, index, batchSize) {
-       for (let i = 0; i < batchSize && index < players.length; i++, index++) {
-          playerSetupApplyEndState(players[index]);
-       }
-      if (index < players.length) {
-         system.runTimeout(() => this._batchResetPlayerStates(players, index, batchSize), 1);
-      }
+      batchPlayers(players, playerSetupApplyEndState, { batchSize: 10, intervalTicks: 1, logTag: 'MatchManager' });
    }
 
    restoreWorldSettings(prevShowCoordinates) {
@@ -550,27 +646,14 @@ class UhcMatchManager {
       setGameRunningState(false);
       BorderManager.scoreboardClear();
       resetStatePreserveTeams();
+      clearVacuumCarts();
       refreshScoreboardUI();
    }
 
    resetAllPlayers() {
       const players = getCachedPlayers();
       if (!players.length) return;
-      this._batchResetAllPlayers(players, 0, 6);
-   }
-
-   _batchResetAllPlayers(players, index, batchSize) {
-      for (let i = 0; i < batchSize && index < players.length; i++, index++) {
-         const p = players[index];
-          if (!p?.isValid) continue;
-
-          playerSetupClearEffects(p);
-          playerSetupApplyEndState(p);
-          playerSetupClearItemsKeepCompass(p);
-      }
-      if (index < players.length) {
-         system.runTimeout(() => this._batchResetAllPlayers(players, index, batchSize), 1);
-      }
+      batchPlayers(players, resetPlayerForNewMatch, { batchSize: 6, intervalTicks: 1, logTag: 'MatchManager' });
    }
 
    restoreWorldDefaults(prevShowCoordinates) {

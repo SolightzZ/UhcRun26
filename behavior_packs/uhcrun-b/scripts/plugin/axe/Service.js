@@ -1,5 +1,6 @@
-import { ItemComponentTypes, ItemStack, system } from '@minecraft/server';
+import { ItemStack, system } from '@minecraft/server';
 import { getPlayerInventoryContainer } from '../../features/cache/CacheManager.js';
+import { getHeldItem, wearHeldItem } from '../../shared/components/HeldItem.js';
 import { enqueuePlayerSound } from '../../shared/MessageBatcher.js';
 import { logError } from '../../shared/Util.js';
 import model from './Model.js';
@@ -13,42 +14,15 @@ class Service {
       return h;
    };
 
-   getHeldItem = (player) => {
-      const container = getPlayerInventoryContainer(player);
-      return container?.getItem(player.selectedSlotIndex);
-   };
-
-   applyToolDamage = (player, amount, axeTypeId) => {
-      if (!player?.isValid) return false;
-      const container = getPlayerInventoryContainer(player);
-      if (!container) return false;
-      const slot = player.selectedSlotIndex;
-      const item = container.getItem(slot);
-      if (!item || item.typeId !== axeTypeId) return false;
-
-      if (player.selectedSlotIndex !== slot) return false;
-      const dur = item.getComponent(ItemComponentTypes.Durability);
-      if (!dur) return true;
-      const prev = dur.damage;
-      dur.damage = Math.min(dur.damage + amount, dur.maxDurability);
-      if (dur.damage >= dur.maxDurability) {
-         container.setItem(slot, undefined);
-         enqueuePlayerSound(player, 'random.break', { volume: 1.0, pitch: 0.9 });
-         return false;
-      }
-      if (dur.damage !== prev) container.setItem(slot, item);
-      return true;
-   };
+   applyToolDamage = (player, amount, axeTypeId) =>
+      wearHeldItem(getPlayerInventoryContainer(player), player, amount, {
+         typeId: axeTypeId,
+         breakSound: 'random.break',
+         breakSoundOptions: { volume: 1.0, pitch: 0.9 },
+         logTag: 'Axe',
+      });
 
    isDimensionValid = (dim) => dim?.id !== undefined;
-
-   checkCooldown = (playerId) => {
-      const now = system.currentTick;
-      const last = model.lastFellTick.get(playerId) ?? -model.CONFIG.COOLDOWN_TICKS;
-      if (now - last < model.CONFIG.COOLDOWN_TICKS) return false;
-      model.lastFellTick.set(playerId, now);
-      return true;
-   };
 
    adjustPlayerJobCount = (playerId, delta) => {
       const next = (model.playerJobCount.get(playerId) ?? 0) + delta;
@@ -292,22 +266,20 @@ class Service {
       if (model.jobQueue.length === 0) return null;
 
       if (model.jobQueue.length === 1 || !model.lastScheduledPlayerId) {
-         const job = model.jobQueue[0];
+         const job = model.jobQueue.peek();
          if (!job.player?.isValid) return null;
          return model.jobQueue.shift();
       }
 
       for (let i = 0; i < model.jobQueue.length; i++) {
-         if (!model.jobQueue[i].player?.isValid) {
-            model.jobQueue[i] = model.jobQueue[model.jobQueue.length - 1];
-            model.jobQueue.pop();
+         const job = model.jobQueue.at(i);
+         if (!job.player?.isValid) {
+            model.jobQueue.removeAt(i);
             i--;
             continue;
          }
-         if (model.jobQueue[i].player.id !== model.lastScheduledPlayerId) {
-            const job = model.jobQueue[i];
-            model.jobQueue[i] = model.jobQueue[model.jobQueue.length - 1];
-            model.jobQueue.pop();
+         if (job.player.id !== model.lastScheduledPlayerId) {
+            model.jobQueue.removeAt(i);
             return job;
          }
       }
@@ -351,9 +323,7 @@ class Service {
       if (pjc >= model.CONFIG.MAX_JOBS_PER_PLAYER) return false;
 
       const now = system.currentTick;
-      const lastEnqueue = model.lastEnqueueTick.get(player.id) ?? -model.CONFIG.COOLDOWN_TICKS;
-      if (now - lastEnqueue < model.CONFIG.COOLDOWN_TICKS) return false;
-      model.lastEnqueueTick.set(player.id, now);
+      if (!model.enqueueCooldown.ready(player.id, now)) return false;
 
       model.jobQueue.push({ player, dim, x, brokenY, z, logType, leafType, axeTypeId });
       this.adjustPlayerJobCount(player.id, 1);
@@ -364,11 +334,10 @@ class Service {
    onPlayerBreakBlock = (ev) => {
       const player = ev?.player;
       if (!player?.isValid) return;
-      const item = this.getHeldItem(player);
+      const item = getHeldItem(getPlayerInventoryContainer(player), player);
       if (!item || !model.AXE_SET.has(item.typeId)) return;
       const logType = ev.brokenBlockPermutation?.type?.id;
       if (!logType || !model.LOG_SET.has(logType)) return;
-      if (!this.checkCooldown(player.id)) return;
       if (!ev.block?.isValid) return;
 
       const leafType = model.WOOD_MAP[logType];

@@ -8,7 +8,8 @@ class Service {
 
    findEntry = (playerId) => {
       for (let i = 0; i < model.pendingList.length; i++) {
-         if (model.pendingList[i].id === playerId) return model.pendingList[i];
+         const entry = model.pendingList.at(i);
+         if (entry.id === playerId) return entry;
       }
       return null;
    };
@@ -53,7 +54,7 @@ class Service {
 
       system.run(() => {
          model.flushScheduled = false;
-         const entries = model.pendingList.splice(0);
+         const entries = model.pendingList.drain();
          for (let ei = 0, eLen = entries.length; ei < eLen; ei++) this.smeltPlayer(entries[ei]);
       });
    };

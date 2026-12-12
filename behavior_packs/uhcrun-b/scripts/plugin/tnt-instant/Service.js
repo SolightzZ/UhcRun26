@@ -7,9 +7,7 @@ class Service {
       if (!player?.isValid) return;
 
       const now = system.currentTick;
-      const last = model.cdMap.get(player.id) ?? -model.TNT_COOLDOWN_TICKS;
-      if (now - last < model.TNT_COOLDOWN_TICKS) return;
-      model.cdMap.set(player.id, now);
+      if (!model.cooldown.ready(player.id, now)) return;
 
       if (model.tntGlobalTick !== now) {
          model.tntGlobalTick = now;

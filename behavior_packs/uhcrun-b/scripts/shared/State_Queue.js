@@ -1,4 +1,6 @@
-export const itemVacuumQueue = [];
+import { OpQueue } from './OpQueue.js';
+
+export const itemVacuumQueue = new OpQueue();
 
 export let itemVacuumRunning = false;
 

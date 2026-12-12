@@ -1,8 +1,9 @@
-import { InputPermissionCategory, ItemStack, system, world } from '@minecraft/server';
+import { InputPermissionCategory, ItemStack, world } from '@minecraft/server';
 import { SPAWN_CONFIG } from '../constants/game.js';
 import { getPlayerInventoryContainer } from '../features/cache/CacheManager.js';
 import { allPlayersCache } from '../features/cache/State_Cache.js';
 import { enqueueAddEffect } from '../shared/AddEffectBatcher.js';
+import { batchPlayers } from '../shared/BatchPlayers.js';
 import { enqueuePlayerSound } from '../shared/MessageBatcher.js';
 import { COMPASS_ITEM, logError, setAdventure } from '../shared/Util.js';
 
@@ -19,34 +20,12 @@ const SETUP_RESET_EFFECTS = Object.freeze([
    { type: 'saturation', duration: 500 },
 ]);
 
-export function batch({ step, budget = 1, onDone }) {
+// 3 players per tick finishes a full 54-player server in 18 ticks instead of
+// 108. Each step touches one inventory (clearAll + compass + teleport + 3
+// effects), so 3 is still a short tick.
+export function batch({ step, budget = 3, onDone }) {
    const players = allPlayersCache.length > 0 ? allPlayersCache : world.getPlayers();
-   let i = 0;
-
-   if (players.length === 0) {
-      if (typeof onDone === 'function') onDone();
-      return;
-   }
-
-   const run = system.runInterval(() => {
-      const batchPlayers = players.slice(i, i + budget);
-      i += batchPlayers.length;
-
-      for (let bi = 0, bLen = batchPlayers.length; bi < bLen; bi++) {
-         const player = batchPlayers[bi];
-         if (!player?.isValid) continue;
-         try {
-            step(player);
-         } catch (error) {
-            logError('batch', 'step error for player', error);
-         }
-      }
-
-      if (i >= players.length) {
-         system.clearRun(run);
-         if (typeof onDone === 'function') onDone();
-      }
-   }, 2);
+   batchPlayers(players, step, { batchSize: budget, intervalTicks: 1, onDone });
 }
 
 export function cmd(commandString) {

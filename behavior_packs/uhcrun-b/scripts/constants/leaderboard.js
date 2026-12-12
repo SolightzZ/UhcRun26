@@ -32,7 +32,13 @@ export const lbCache = {
    cachedDeathsText: '',
 };
 
+// The NPC entity list is reused between renders. `getEntities()` is a native
+// world scan, so a render must not pay for it when the same NPCs are still
+// there (join storms refresh the board several times in a row).
+export const lbNpcCache = [];
+
 export function resetCache() {
+   lbNpcCache.length = 0;
    lbCache.lastStatsHash = '';
    lbCache.lastDeathsHash = '';
    lbCache.lastTeamHash = '';

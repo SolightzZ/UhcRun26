@@ -1,15 +1,20 @@
-import { world } from '@minecraft/server';
-import { logError, logWarn, utf8ByteLength } from '../../shared/Util.js';
+import { system, world } from '@minecraft/server';
+import { fitsUtf8ByteLimit, logError, logWarn, utf8ByteLength } from '../../shared/Util.js';
 import { resolveParticipantName } from '../stats/StatsManager.js';
 import { TEAM_LOOKUP } from '../team/State_Team.js';
 import { calcKD, calcPlacementPoints } from './RankTiers.js';
 
 const RANK_KEY = 'uhc_ranks';
+// Payload schema version. v0 = the original `{ players, teams }` shape, which
+// stays readable: loading a v0 blob upgrades it in place, so the next save
+// writes v1. Bump this only with a migration in loadRankData().
+export const RANK_SCHEMA_VERSION = 1;
 let _rankData = null;
+let _loadedVersion = 0;
 let _dirty = false;
 
 function createEmptyData() {
-   return { players: {}, teams: {} };
+   return { v: RANK_SCHEMA_VERSION, players: {}, teams: {} };
 }
 
 function sanitizePlayerEntry(entry) {
@@ -52,6 +57,8 @@ function loadRankData() {
          return _rankData;
       }
       _rankData = parsed;
+      _loadedVersion = Number.isFinite(Number(parsed.v)) ? Number(parsed.v) : 0;
+      _rankData.v = RANK_SCHEMA_VERSION;
       if (!_rankData.players) _rankData.players = {};
       if (!_rankData.teams) _rankData.teams = {};
       const playerKeys = Object.keys(_rankData.players);
@@ -78,27 +85,92 @@ const MAX_RANK_SIZE = 900000;
 function saveRankData(data) {
    if (!data) return;
    try {
+      data.v = RANK_SCHEMA_VERSION;
       const raw = JSON.stringify(data);
-      const bytes = utf8ByteLength(raw);
-      if (bytes > MAX_RANK_SIZE) {
-         logWarn('RankData', `Rank data too large (${bytes}B), skipping save`);
+      if (!fitsUtf8ByteLimit(raw, MAX_RANK_SIZE)) {
+         logWarn('RankData', `Rank data exceeds ${MAX_RANK_SIZE}B, skipping save`);
          return;
       }
       world.setDynamicProperty(RANK_KEY, raw);
+      _loadedVersion = RANK_SCHEMA_VERSION;
       _dirty = false;
    } catch (error) {
       logError('RankData', 'Failed to save rank data', error);
    }
 }
 
+// Rank data used to be written only at match end (plus whenever a read-only UI
+// happened to open). A crash mid-match lost every rank change, so writes are
+// debounced here instead and the end-of-match flush still forces one.
+const RANK_SAVE_DELAY_TICKS = 600;
+let _saveTask = null;
+
+// Rank menus rebuild these lists on every open. The derived lists (sorted from
+// the in-memory blob) are cached until markDirty() bumps the revision; the
+// scoreboard-backed lists get a short TTL because scoring happens outside this
+// module.
+const SCORE_CACHE_TTL = 20;
+const _derivedCache = new Map();
+const _scoreCache = new Map();
+let _revision = 0;
+
+function getDerived(key, build) {
+   const cached = _derivedCache.get(key);
+   if (cached && cached.revision === _revision) return cached.value;
+   const value = build();
+   _derivedCache.set(key, { revision: _revision, value });
+   return value;
+}
+
+function getScoreCached(key, build) {
+   const now = system.currentTick;
+   const cached = _scoreCache.get(key);
+   if (cached && cached.revision === _revision && now - cached.tick < SCORE_CACHE_TTL) {
+      return cached.value;
+   }
+   const value = build();
+   _scoreCache.set(key, { tick: now, revision: _revision, value });
+   return value;
+}
+
 function markDirty() {
    _dirty = true;
+   _revision++;
+   if (_saveTask !== null) return;
+   try {
+      _saveTask = system.runTimeout(() => {
+         _saveTask = null;
+         flushIfDirty();
+      }, RANK_SAVE_DELAY_TICKS);
+   } catch (error) {
+      logError('RankData', 'Failed to schedule rank save', error);
+   }
 }
 
 export function flushIfDirty() {
+   if (_saveTask !== null) {
+      try {
+         system.clearRun(_saveTask);
+      } catch {}
+      _saveTask = null;
+   }
    if (_dirty && _rankData) {
       saveRankData(_rankData);
    }
+}
+
+// Read-only view for the DB gauge (features/stats/DbGauge.js). Loads the blob
+// lazily on first call but never marks it dirty or writes it back.
+export function getRankSnapshot() {
+   const data = loadRankData();
+   const raw = world.getDynamicProperty(RANK_KEY);
+   return {
+      storedBytes: typeof raw === 'string' && raw.length > 0 ? utf8ByteLength(raw) : 0,
+      players: Object.keys(data.players).length,
+      teams: Object.keys(data.teams).length,
+      version: _loadedVersion,
+      dirty: _dirty,
+   };
 }
 
 export function mergePlayerStats(name, { kills = 0, deaths = 0, teamId = null } = {}) {
@@ -172,115 +244,125 @@ export function recordWin(teamId, playerNames) {
 }
 
 export function getAllPlayersSorted() {
-   const data = loadRankData();
-   const entries = Object.entries(data.players);
-   const result = entries.map(([name, p]) => ({
-      name: p.name || name,
-      kills: p.kills || 0,
-      deaths: p.deaths || 0,
-      wins: p.wins || 0,
-      games: p.games || 0,
-      survivedLast: p.survivedLast || 0,
-      kd: calcKD(p.kills || 0, p.deaths || 0),
-   }));
-   result.sort((a, b) => b.kd - a.kd);
-   return result;
+   return getDerived('players', () => {
+      const data = loadRankData();
+      const entries = Object.entries(data.players);
+      const result = entries.map(([name, p]) => ({
+         name: p.name || name,
+         kills: p.kills || 0,
+         deaths: p.deaths || 0,
+         wins: p.wins || 0,
+         games: p.games || 0,
+         survivedLast: p.survivedLast || 0,
+         kd: calcKD(p.kills || 0, p.deaths || 0),
+      }));
+      result.sort((a, b) => b.kd - a.kd);
+      return result;
+   });
 }
 
 export function getTeamsSorted() {
-   const data = loadRankData();
-   const entries = Object.entries(data.teams);
-   const result = entries.map(([id, t]) => ({
-      id,
-      points: t.points || 0,
-      placements: t.placements || {},
-      games: t.games || 0,
-   }));
-   result.sort((a, b) => b.points - a.points);
-   return result;
+   return getDerived('teams', () => {
+      const data = loadRankData();
+      const entries = Object.entries(data.teams);
+      const result = entries.map(([id, t]) => ({
+         id,
+         points: t.points || 0,
+         placements: t.placements || {},
+         games: t.games || 0,
+      }));
+      result.sort((a, b) => b.points - a.points);
+      return result;
+   });
 }
 
 export function getTeamKillStats() {
-   try {
-      const teamKillObj = world.scoreboard?.getObjective('uhc_teamkills');
-      if (!teamKillObj) return [];
+   return getScoreCached('teamKills', () => {
+      try {
+         const teamKillObj = world.scoreboard?.getObjective('uhc_teamkills');
+         if (!teamKillObj) return [];
 
-      const result = [];
-      const killParticipants = teamKillObj.getParticipants();
-      for (let i = 0; i < killParticipants.length; i++) {
-         const participant = killParticipants[i];
-         const name = resolveParticipantName(participant);
-         const kills = teamKillObj.getScore(participant);
-         if (name && kills > 0) {
-            result.push({ name, kills });
+         const result = [];
+         const killParticipants = teamKillObj.getParticipants();
+         for (let i = 0; i < killParticipants.length; i++) {
+            const participant = killParticipants[i];
+            const name = resolveParticipantName(participant);
+            const kills = teamKillObj.getScore(participant);
+            if (name && kills > 0) {
+               result.push({ name, kills });
+            }
          }
+         result.sort((a, b) => b.kills - a.kills);
+         return result;
+      } catch (error) {
+         logError('RankData', 'getTeamKillStats failed', error);
+         return [];
       }
-      result.sort((a, b) => b.kills - a.kills);
-      return result;
-   } catch (error) {
-      logError('RankData', 'getTeamKillStats failed', error);
-      return [];
-   }
+   });
 }
 
 export function getPlayerKillStats() {
-   try {
-      const killsObj = world.scoreboard?.getObjective('uhc_kills');
-      if (!killsObj) return [];
+   return getScoreCached('playerKills', () => {
+      try {
+         const killsObj = world.scoreboard?.getObjective('uhc_kills');
+         if (!killsObj) return [];
 
-      const result = [];
-      const rankData = loadRankData();
-      const killParticipants = killsObj.getParticipants();
-      for (let i = 0; i < killParticipants.length; i++) {
-         const participant = killParticipants[i];
-         const name = resolveParticipantName(participant);
-         const kills = killsObj.getScore(participant);
-         if (name && kills > 0) {
-            const p = rankData.players[name];
-            const teamId = p?.teamId ?? null;
-            const teamInfo = teamId ? TEAM_LOOKUP.get(teamId) : null;
-            result.push({
-               name,
-               kills,
-               teamLabel: teamInfo ? teamInfo.color + teamInfo.name : null,
-            });
+         const result = [];
+         const rankData = loadRankData();
+         const killParticipants = killsObj.getParticipants();
+         for (let i = 0; i < killParticipants.length; i++) {
+            const participant = killParticipants[i];
+            const name = resolveParticipantName(participant);
+            const kills = killsObj.getScore(participant);
+            if (name && kills > 0) {
+               const p = rankData.players[name];
+               const teamId = p?.teamId ?? null;
+               const teamInfo = teamId ? TEAM_LOOKUP.get(teamId) : null;
+               result.push({
+                  name,
+                  kills,
+                  teamLabel: teamInfo ? teamInfo.color + teamInfo.name : null,
+               });
+            }
          }
+         result.sort((a, b) => b.kills - a.kills);
+         return result;
+      } catch (error) {
+         logError('RankData', 'getPlayerKillStats failed', error);
+         return [];
       }
-      result.sort((a, b) => b.kills - a.kills);
-      return result;
-   } catch (error) {
-      logError('RankData', 'getPlayerKillStats failed', error);
-      return [];
-   }
+   });
 }
 
 export function getPlayerDeathStats() {
-   try {
-      const deathsObj = world.scoreboard?.getObjective('uhc_deaths');
-      if (!deathsObj) return [];
+   return getScoreCached('playerDeaths', () => {
+      try {
+         const deathsObj = world.scoreboard?.getObjective('uhc_deaths');
+         if (!deathsObj) return [];
 
-      const result = [];
-      const rankData = loadRankData();
-      const deathParticipants = deathsObj.getParticipants();
-      for (let i = 0; i < deathParticipants.length; i++) {
-         const participant = deathParticipants[i];
-         const name = resolveParticipantName(participant);
-         const deaths = deathsObj.getScore(participant);
-         if (name && deaths > 0) {
-            const p = rankData.players[name];
-            const teamId = p?.teamId ?? null;
-            const teamInfo = teamId ? TEAM_LOOKUP.get(teamId) : null;
-            result.push({
-               name,
-               deaths,
-               teamLabel: teamInfo ? teamInfo.color + teamInfo.name : null,
-            });
+         const result = [];
+         const rankData = loadRankData();
+         const deathParticipants = deathsObj.getParticipants();
+         for (let i = 0; i < deathParticipants.length; i++) {
+            const participant = deathParticipants[i];
+            const name = resolveParticipantName(participant);
+            const deaths = deathsObj.getScore(participant);
+            if (name && deaths > 0) {
+               const p = rankData.players[name];
+               const teamId = p?.teamId ?? null;
+               const teamInfo = teamId ? TEAM_LOOKUP.get(teamId) : null;
+               result.push({
+                  name,
+                  deaths,
+                  teamLabel: teamInfo ? teamInfo.color + teamInfo.name : null,
+               });
+            }
          }
+         result.sort((a, b) => b.deaths - a.deaths);
+         return result;
+      } catch (error) {
+         logError('RankData', 'getPlayerDeathStats failed', error);
+         return [];
       }
-      result.sort((a, b) => b.deaths - a.deaths);
-      return result;
-   } catch (error) {
-      logError('RankData', 'getPlayerDeathStats failed', error);
-      return [];
-   }
+   });
 }

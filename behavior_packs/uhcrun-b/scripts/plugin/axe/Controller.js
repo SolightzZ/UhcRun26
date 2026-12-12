@@ -1,10 +1,11 @@
 import { system } from '@minecraft/server';
+import { safeTask } from '../../shared/Util.js';
 import model from './Model.js';
 import service from './Service.js';
 
-system.run(() => {
+system.run(safeTask('axe', () => {
    model.getAir();
-});
+}));
 
 class Controller {
    onPlayerBreakBlock = (ev) => {
@@ -12,7 +13,6 @@ class Controller {
    };
 
    onPlayerLeave = ({ playerId }) => {
-      model.lastFellTick.delete(playerId);
       model.playerJobCount.delete(playerId);
       model.lastEnqueueTick.delete(playerId);
    };

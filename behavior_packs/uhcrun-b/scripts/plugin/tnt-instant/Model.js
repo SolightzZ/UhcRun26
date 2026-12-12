@@ -1,3 +1,4 @@
+import { Cooldown } from '../../shared/components/Cooldown.js';
 import { LRUMap } from '../../shared/LRUMap.js';
 
 class Model {
@@ -7,6 +8,7 @@ class Model {
    TNT_GLOBAL_PER_TICK = 8;
 
    cdMap = new LRUMap(70);
+   cooldown = new Cooldown(this.TNT_COOLDOWN_TICKS, this.cdMap);
    tntGlobalTick = -1;
    tntGlobalCount = 0;
 }

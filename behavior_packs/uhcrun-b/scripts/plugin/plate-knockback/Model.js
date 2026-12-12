@@ -1,3 +1,5 @@
+import { createSoundCycle } from '../../shared/components/SoundCycle.js';
+
 class Model {
    PLATE = Object.freeze({ horizontal: 0.35, vertical: 1.2 });
    PLATE_TYPES = new Set([
@@ -8,7 +10,7 @@ class Model {
       'minecraft:stone_pressure_plate',
    ]);
    SOUNDS = ['mob.shulker.shoot', 'firework.blast', 'firework.large_blast', 'firework.twinkle'];
-   soundIdx = 0;
+   soundCycle = createSoundCycle(this.SOUNDS);
 }
 
 export default new Model();

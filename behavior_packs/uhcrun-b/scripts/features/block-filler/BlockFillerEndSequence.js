@@ -1,8 +1,20 @@
 import { BlockVolume, system } from '@minecraft/server';
-import { getOverworld, logError, TEX_BARRIER } from '../../shared/Util.js';
+import { getOverworld, logError, nowMs, TEX_BARRIER } from '../../shared/Util.js';
 import { END_SEQUENCE_STATE } from './BlockFillerConstants.js';
+import BlockFillerFillQueue from './BlockFillerFillQueue.js';
 import BlockFillerPatternEnqueue from './BlockFillerPatternEnqueue.js';
 import BlockFillerUtil from './BlockFillerUtil.js';
+
+// Feed one nether wall layer at a time and only while the fill queue is low.
+// Ten layers (about 43,000 blocks) per tick overflowed the queue, and the
+// overflow was dropped after MAX_ATTEMPTS retries, leaving holes in the wall.
+const FEED_WATERMARK = 20000;
+
+// Pattern1/pattern2 clear the rings with fillBlocks, which is one native call
+// per segment per layer. Ten layers of a big ring is a long tick at `uhcend`,
+// so the layer budget is also limited by time. The layer cap stays as an upper
+// bound for a ring with very few segments.
+const MAX_FILL_MS_PER_TICK = 8;
 
 const END_SEQUENCE_STEPS = Object.freeze([
    { nextState: END_SEQUENCE_STATE.PATTERN3, labelKey: 'pattern3', message: 'Nether wall border', icon: 'textures/blocks/nether_brick', runKey: 'runEndPattern3' },
@@ -86,7 +98,6 @@ class BlockFillerEndSequence {
       const pattern = this.PATTERN_3_TASK;
       let y = startY;
       let stopped = false;
-      const LAYERS_PER_TICK = 10;
 
       const feedFn = () => {
          if (!player?.isValid || stopped) {
@@ -94,17 +105,14 @@ class BlockFillerEndSequence {
             return;
          }
 
-         let layersFed = 0;
-
-         while (y >= BlockFillerUtil.WORLD_MIN_Y && layersFed < LAYERS_PER_TICK) {
+         if (BlockFillerFillQueue.pendingBlocks < FEED_WATERMARK) {
             for (let i = 0; i < pattern.segments.length; i++) {
                BlockFillerPatternEnqueue.enqueuePatternSegment(dim, pattern.segments[i], y, y, pattern.mode, BlockFillerUtil.DOWNWARD_Y, {});
             }
 
             y--;
-
-            layersFed++;
          }
+
          if (y >= BlockFillerUtil.WORLD_MIN_Y) {
             system.runTimeout(feedFn, 1);
          }
@@ -129,9 +137,10 @@ class BlockFillerEndSequence {
             stopped = true;
             return;
          }
+         const startedAt = nowMs();
          try {
             let layersFed = 0;
-            while (y >= BlockFillerUtil.WORLD_MIN_Y && layersFed < LAYERS_PER_TICK) {
+            while (y >= BlockFillerUtil.WORLD_MIN_Y && layersFed < LAYERS_PER_TICK && nowMs() - startedAt < MAX_FILL_MS_PER_TICK) {
                for (let i = 0; i < segments.length; i++) {
                   const s = segments[i];
                   dim.fillBlocks(new BlockVolume({ x: s.x1, y, z: s.z1 }, { x: s.x2, y, z: s.z2 }), 'minecraft:air');
@@ -167,9 +176,10 @@ class BlockFillerEndSequence {
             stopped = true;
             return;
          }
+         const startedAt = nowMs();
          try {
             let layersFed = 0;
-            while (y <= BlockFillerUtil.WORLD_MAX_Y && layersFed < LAYERS_PER_TICK) {
+            while (y <= BlockFillerUtil.WORLD_MAX_Y && layersFed < LAYERS_PER_TICK && nowMs() - startedAt < MAX_FILL_MS_PER_TICK) {
                for (let i = 0; i < segments.length; i++) {
                   const s = segments[i];
                   dim.fillBlocks(new BlockVolume({ x: s.x1, y, z: s.z1 }, { x: s.x2, y, z: s.z2 }), 'minecraft:air');

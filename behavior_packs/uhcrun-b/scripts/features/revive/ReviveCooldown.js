@@ -1,33 +1,18 @@
-import { system } from '@minecraft/server';
 import { REVIVE_MSG } from '../../constants/game.js';
 import { dynamicToast, TEX_CANCEL } from '../../shared/Util.js';
 import { enqueuePlayerSound } from '../../shared/MessageBatcher.js';
-import { reviverCooldown } from './State_Revive.js';
+import { reviveCooldown } from './State_Revive.js';
 
-function getRemainingReviveCooldown(playerId) {
-   if (!playerId) return 0;
-
-   const endTick = reviverCooldown.get(playerId) ?? 0;
-
-   const remaining = endTick - system.currentTick;
-
-   return remaining > 0 ? remaining : 0;
-}
-
-function clearExpiredReviveCooldown(playerId) {
-   if (!playerId) return;
-
-   if (getRemainingReviveCooldown(playerId) > 0) return;
-
-   reviverCooldown.delete(playerId);
-}
-
+// Tell the reviver how long they must wait. Returns true while the cooldown runs.
 export function notifyReviverCooldown(reviver, playSound = false) {
-   clearExpiredReviveCooldown(reviver.id);
+   if (!reviver?.id) return false;
 
-   const remaining = getRemainingReviveCooldown(reviver.id);
+   const remaining = reviveCooldown.remaining(reviver.id);
 
-   if (remaining <= 0) return false;
+   if (remaining <= 0) {
+      reviveCooldown.clear(reviver.id);
+      return false;
+   }
 
    const seconds = Math.ceil(remaining / 20);
 

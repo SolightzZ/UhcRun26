@@ -1,7 +1,7 @@
 import { system } from '@minecraft/server';
 import { enqueueBroadcast } from '../../shared/MessageBatcher.js';
 import { ctx } from '../../features/border/BorderState.js';
-import { logError } from '../../shared/Util.js';
+import { logError, safeTask } from '../../shared/Util.js';
 import { center, MinecraftColor } from '../border/BorderState.js';
 import { uhcPlayerIds } from '../cache/State_Cache.js';
 import { getCachedPlayers, getPlayerTeam } from '../team/TeamActions.js';
@@ -220,7 +220,7 @@ class UhcMatchManagerTeleport {
          }
 
          if (phase1Idx >= validTeams.length) {
-            system.runTimeout(() => {
+            system.runTimeout(safeTask('MatchTeleport', () => {
                if (aborted) {
                   removeAbortHandler();
                   return;
@@ -234,7 +234,7 @@ class UhcMatchManagerTeleport {
                   () => totalFail++,
                   () => aborted,
                );
-            }, TELEPORT_CONFIG.LEADER_SETTLE_TICKS);
+            }), TELEPORT_CONFIG.LEADER_SETTLE_TICKS);
             return;
          }
 
@@ -245,7 +245,7 @@ class UhcMatchManagerTeleport {
          if (success) totalOk++;
          else totalFail++;
 
-         system.runTimeout(processNextLeader, 1);
+         system.runTimeout(safeTask('MatchTeleport', processNextLeader), 1);
       };
 
       processNextLeader();
@@ -309,7 +309,7 @@ class UhcMatchManagerTeleport {
             onFail();
          }
 
-         system.runTimeout(processNextMember, TELEPORT_CONFIG.MEMBER_INTERVAL);
+         system.runTimeout(safeTask('MatchTeleport', processNextMember), TELEPORT_CONFIG.MEMBER_INTERVAL);
       };
 
       processNextMember();

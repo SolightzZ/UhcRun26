@@ -8,9 +8,7 @@ class Controller {
    onPlayerHotbarSelectedSlotChange = ({ player }) => {
       if (!player?.isValid) return;
 
-      const currentTick = system.currentTick;
-      const lastTick = model.lastEnchantTick.get(player.id) ?? -model.ENCHANT_WINDOW_TICKS;
-      if (currentTick - lastTick < model.ENCHANT_WINDOW_TICKS) return;
+      if (model.cooldown.remaining(player.id, system.currentTick) > 0) return;
 
       const equip = player.getComponent('minecraft:equippable');
       if (!equip) return;
@@ -24,7 +22,7 @@ class Controller {
       const loreArr = item.getLore();
       if (loreArr.indexOf(model.LORE_MARKER) !== -1) return;
 
-      model.lastEnchantTick.set(player.id, currentTick);
+      model.cooldown.ready(player.id, system.currentTick);
 
       const newItem = service.buildEnchantedItem(item, loreArr);
       if (!newItem) return;

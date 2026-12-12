@@ -16,6 +16,11 @@ const worldborder_ew = 'worldborder:worldborder_ew';
 const worldborder = 'worldborder:worldborder';
 
 const GROUPS_POOL_CAP = 54;
+// Cap on groups drawn in one render. 54 groups therefore take two renders
+// (32 + 22) instead of the old "first 24 only" that left walls missing.
+// Worst case per render: 32 groups x 4 walls = 128 spawnParticle calls, close
+// to the old 96, so a full server still has a flat per-tick cost.
+const MAX_GROUPS_PER_RENDER = 32;
 const CELL_SIZE = 16;
 const CELL_OFFSET = 32;
 const CELL_RANGE = 64;
@@ -120,11 +125,15 @@ class BorderManagerParticle {
 
       if (!this.anyPlayerNearBorder(view)) return;
 
-      const limit = Math.min(this.groupsLen, 24);
-      const offset = this.renderTickCounter % Math.max(1, limit);
+      // Split the groups into fixed windows and draw one window per render, so
+      // every group is drawn exactly once per cycle with no overlap and no
+      // group is skipped while the server holds 54 players.
+      const windowSize = Math.min(this.groupsLen, MAX_GROUPS_PER_RENDER);
+      const windows = Math.ceil(this.groupsLen / windowSize);
+      const start = (this.renderTickCounter % windows) * windowSize;
+      const end = Math.min(start + windowSize, this.groupsLen);
 
-      for (let j = 0; j < limit; j++) {
-         const i = (offset + j) % this.groupsLen;
+      for (let i = start; i < end; i++) {
          const rep = this.groupsPool[i].rep;
          if (!rep?.isValid) continue;
 

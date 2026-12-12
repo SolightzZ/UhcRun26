@@ -51,7 +51,7 @@ class BlockFiller {
          BlockFillerPatternEnqueue.cleanupDeadTasks();
 
          if (
-            BlockFillerFillQueue.TASK_QUEUE.length - BlockFillerFillQueue.queueHead === 0 &&
+            BlockFillerFillQueue.TASK_QUEUE.length === 0 &&
             BlockFillerFillQueue.RETRY_QUEUE.length === 0 &&
             BlockFillerPatternEnqueue.ACTIVE_LAYERED_TASKS.length === 0
          ) {

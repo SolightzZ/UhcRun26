@@ -1,6 +1,6 @@
 import { system } from '@minecraft/server';
 import { enqueuePlayerMessage, enqueuePlayerSetActionBar, enqueuePlayerSound } from '../../shared/MessageBatcher.js';
-import { logError, logWarn } from '../../shared/Util.js';
+import { logError, logWarn, stripColors } from '../../shared/Util.js';
 import model from './Model.js';
 
 class Service {
@@ -27,7 +27,7 @@ class Service {
 
    alertAdmins = (attacker, cps) => {
       if (!attacker?.isValid) return;
-      const safeName = attacker.name.replace(/"/g, '\\"').replace(/§/g, '');
+      const safeName = stripColors(attacker.name).replace(/"/g, '\\"');
       logWarn('CPS', `${safeName} is clicking fast: ${cps} hits/${model.WINDOW_TICKS} ticks`);
 
       system.run(() => {
@@ -40,15 +40,19 @@ class Service {
 
    kickPlayer = (player, cps) => {
       if (!player?.isValid) return;
-      const safeName = player.name.replace(/"/g, '\\"').replace(/§/g, '');
+      const safeName = stripColors(player.name).replace(/"/g, '\\"');
       const kickMessage = `\nUHCRun\n§c[CPS] ${safeName} ${cps}/${model.MAX_CPS} (Auto-cheat)`;
       logWarn('CPS', `${safeName} kicked: ${cps} hits/${model.WINDOW_TICKS} ticks`);
 
       system.run(() => {
          if (!player?.isValid) return;
-         player.dimension.runCommand(`kick "${safeName}" ${kickMessage}`).catch((error) => {
+         try {
+            // runCommand is synchronous (CommandResult, not a Promise) - it
+            // throws on failure instead of rejecting.
+            player.dimension.runCommand(`kick "${safeName}" ${kickMessage}`);
+         } catch (error) {
             logError('CPS', 'Kick command failed', error);
-         });
+         }
       });
    };
 }

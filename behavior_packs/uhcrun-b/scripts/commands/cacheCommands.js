@@ -1,4 +1,6 @@
 import { clearAllCachesIncludingStats, clearRuntimeCaches, dumpCacheInfo } from '../features/cache/CacheManager.js';
+import { clearLookupCache } from '../features/leaderboard/LeaderboardData.js';
+import { updateLeaderboard } from '../features/leaderboard/LeaderboardManager.js';
 import { confirmAction } from './confirmAction.js';
 
 export function uhcCheck(source) {
@@ -26,6 +28,8 @@ export function uhcClearAll(source) {
       '§7This will completely wipe all runtime caches, death locations, and player/team stats.\n§cAll progress and stats will be permanently lost!\n\n§eAre you sure you want to proceed?',
       () => {
          clearAllCachesIncludingStats();
+         clearLookupCache();
+         updateLeaderboard();
          if (source?.isValid && typeof source.sendMessage === 'function') {
             source.sendMessage('[UHC] All caches and stats cleared.');
          }

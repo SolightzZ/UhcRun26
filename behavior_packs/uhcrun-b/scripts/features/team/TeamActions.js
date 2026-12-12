@@ -1,15 +1,15 @@
-import { EquipmentSlot, ItemStack, system, world } from '@minecraft/server';
+import { EquipmentSlot, ItemStack, system } from '@minecraft/server';
 import { CONFIG, TEAM_MENU, TEAMS } from '../../constants/game.js';
-import { enqueuePlayerMessage, enqueuePlayerSound } from '../../shared/MessageBatcher.js';
 import { enqueueAddEffect, enqueueRemoveEffect } from '../../shared/AddEffectBatcher.js';
-import { COMPASS_ITEM, dynamicToast, logError, logWarn, setAdventure, setSpectator, SND_BASS, TEX_CANCEL } from '../../shared/Util.js';
+import { enqueuePlayerMessage, enqueuePlayerSound } from '../../shared/MessageBatcher.js';
+import { COMPASS_ITEM, dynamicToast, logError, setAdventure, setSpectator, SND_BASS, TEX_CANCEL } from '../../shared/Util.js';
 import { clearTeamRuntimeState, getPlayerInventoryContainer, refreshPlayerCaches, removePlayerFromRuntimeState } from '../cache/CacheManager.js';
-import { allPlayersCache, playerCache, playerTeamCache, uhcPlayerIds, uhcPlayersCache } from '../cache/State_Cache.js';
+import { allPlayersCache, playerCache, playerTeamCache, uhcPlayerIds } from '../cache/State_Cache.js';
 import { hitRegistry } from '../kill/HitTracker.js';
+import { resetAnnouncer } from '../kill/KillAnnouncer.js';
 import { isGameRunning, teamKillObj } from '../match/State_Game.js';
 import { clearAllReviveRuntime } from '../revive/State_Revive.js';
 import { resetAllStats, scheduleSaveStats } from '../stats/StatsManager.js';
-import { resetAnnouncer } from '../kill/KillAnnouncer.js';
 import {
    addToTeamIndex,
    aliveTeamDirtyHandler,
@@ -135,9 +135,11 @@ export function setTeam(player, teamId, options = {}) {
       markNametagDirty(player.id);
       if (scheduleSave) scheduleSaveStats();
    } else {
-      player.setDynamicProperty(CONFIG.key, null);
+      player.setDynamicProperty(CONFIG.key, undefined);
       playerTeamCache.delete(player.id);
+      patchPlayerStats(player.id, { teamId: null });
       markNametagDirty(player.id);
+      if (scheduleSave) scheduleSaveStats();
    }
 
    syncTag(player, oldTeamId, teamId ?? null);
@@ -223,17 +225,6 @@ export function resetStatePreserveTeams() {
    clearDeathLocations();
    resetAnnouncer();
    resetAllStats();
-
-   if (teamKillObj) {
-      for (let ti = 0, tLen = TEAMS.length; ti < tLen; ti++) {
-         const label = `${TEAMS[ti].color}${TEAMS[ti].name}`;
-         try {
-            teamKillObj.removeParticipant(label);
-         } catch (error) {
-            logError('TeamActions', 'Failed to remove team kill participant on reset', error);
-         }
-      }
-   }
 }
 
 export function getPlayersByTeam(teamId) {

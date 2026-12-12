@@ -1,12 +1,12 @@
 import { ActionFormData } from '@minecraft/server-ui';
-import { logError } from '../../shared/Util.js';
-import { go, setNav } from '../MenuRouter.js';
+import { go, setNav } from '../../shared/MenuRouter.js';
+import { showForm } from '../../shared/ShowForm.js';
 
 export function Credits(player) {
    const form = new ActionFormData();
    form.title('UHCRun26 | Credits');
    form.header('§eVersion');
-   form.label('§726BETA05');
+   form.label('§726BETA07');
    form.divider();
    form.header('§eDeveloper');
    form.label('§7SolightzZ');
@@ -28,15 +28,10 @@ export function Credits(player) {
    form.divider();
    form.label('                  - Sleeplite - ');
    form.button('Back', 'textures/uhc/solightzz');
-   form
-      .show(player)
-      .then((res) => {
-         if (!res || res.canceled) return;
-         go(player, 'main');
-      })
-      .catch((error) => {
-         logError('UI_ERROR', 'Credits form failed', error);
-      });
+   showForm(player, form, 'UI_ERROR', 'Credits form failed').then((res) => {
+      if (!res) return;
+      go(player, 'main');
+   });
 }
 
 export function Features(player) {
@@ -76,15 +71,10 @@ export function Features(player) {
    form.divider();
    form.label('                  - Sleeplite - ');
    form.button('Back', 'textures/uhc/solightzz');
-   form
-      .show(player)
-      .then((res) => {
-         if (!res || res.canceled) return;
-         go(player, 'main');
-      })
-      .catch((error) => {
-         logError('UI_ERROR', 'Features form failed', error);
-      });
+   showForm(player, form, 'UI_ERROR', 'Features form failed').then((res) => {
+      if (!res) return;
+      go(player, 'main');
+   });
 }
 
 export function Ranks(player) {

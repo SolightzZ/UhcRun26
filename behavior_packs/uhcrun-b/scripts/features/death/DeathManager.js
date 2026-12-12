@@ -1,19 +1,17 @@
 import { ItemStack, system } from '@minecraft/server';
 import { enqueueAddEffect } from '../../shared/AddEffectBatcher.js';
 import { deathBatchRunning, deathQueue, enqueueDeath, setDeathBatchRunning } from '../../shared/State_Queue.js';
-import { createItemQueryOptions, createLoc, freeLoc, logError, setSpectator } from '../../shared/Util.js';
+import { createItemQueryOptions, createLoc, freeLoc, logError, logWarn, safeTask, setSpectator } from '../../shared/Util.js';
 import { removePlayerFromAliveRuntimeState } from '../cache/CacheManager.js';
 import { enqueueItemVacuum } from '../cache/ItemVacuum.js';
 import { isUHC, playerTeamCache, uhcPlayerIds } from '../cache/State_Cache.js';
-import { hitRegistry } from '../kill/HitTracker.js';
-import { killStreak, multiKill } from '../kill/KillAnnouncer.js';
-import { resolveKiller, trackHit } from '../kill/HitTracker.js';
-import { handleFirstBlood, handleKillStreak, handleMultiKill, incrementPairHistory } from '../kill/KillAnnouncer.js';
+import { hitRegistry, resolveKiller, trackHit } from '../kill/HitTracker.js';
+import { handleFirstBlood, handleKillStreak, handleMultiKill, incrementPairHistory, killStreak, multiKill } from '../kill/KillAnnouncer.js';
 import { teamKillObj, uhcDeathsObj, uhcKillsObj } from '../match/State_Game.js';
 import { mergePlayerStats, recordSurvivedLast } from '../rank/RankData.js';
 import { cancelReviveForPlayer } from '../revive/ReviveManager.js';
 import { REVIVE_ITEM_ID } from '../revive/State_Revive.js';
-import { scheduleSaveStats } from '../stats/StatsManager.js';
+import { scheduleSaveStats, setStatScore } from '../stats/StatsManager.js';
 import { playerStats, setDeathLocation, setPlayerStats, TEAM_LOOKUP, teamPlayerIndex, teamStats } from '../team/State_Team.js';
 import { getDeathDisplayInfo, resolveDeathCause, sendDeathMessage } from './DeathUI.js';
 
@@ -24,6 +22,60 @@ const DEATH_BATCH_SIZE = Object.freeze({
    BURST: 10,
    BURST_THRESHOLD: 20,
 });
+
+// A TNT kill can drop 150 items, and every move is a native teleport call, so
+// the loot is moved to the vacuum cart in fixed batches over several ticks.
+// Items wait on the ground until their batch runs, so nothing is lost.
+const VACUUM_TELEPORT_BATCH = 40;
+
+// One hopper minecart per death vacuums the dropped loot. Carts tick every
+// tick and keep their inventory forever, so they must not outlive the match.
+const vacuumCarts = new Map();
+
+function trackVacuumCart(cart) {
+   if (!cart?.isValid) return;
+   vacuumCarts.set(cart.id, cart);
+}
+
+export function clearVacuumCarts() {
+   if (vacuumCarts.size === 0) return;
+
+   let removed = 0;
+   vacuumCarts.forEach((cart) => {
+      try {
+         if (!cart?.isValid) return;
+         try {
+            // Drop the contents first: removing a loaded cart would spray
+            // item entities across the map as the next match starts.
+            cart.getComponent('minecraft:inventory')?.container?.clearAll();
+         } catch {}
+         cart.remove();
+         removed++;
+      } catch (error) {
+         logError('DeathManager', 'Failed to remove vacuum cart', error);
+      }
+   });
+
+   vacuumCarts.clear();
+   if (removed > 0) logWarn('DeathManager', `Removed ${removed} death vacuum carts`);
+}
+
+function teleportItemsToCart(cart, cartLoc, dim, items, index) {
+   const end = Math.min(index + VACUUM_TELEPORT_BATCH, items.length);
+   for (let ii = index; ii < end; ii++) {
+      const item = items[ii];
+      if (!item?.isValid) continue;
+      try {
+         item.teleport(cartLoc, { dimension: dim });
+      } catch (error) {
+         logError('DeathManager', 'Failed to teleport item to vacuum cart', error);
+      }
+   }
+
+   if (end < items.length && cart?.isValid) {
+      system.runTimeout(safeTask('DeathManager', () => teleportItemsToCart(cart, cartLoc, dim, items, end)), 1);
+   }
+}
 
 function deferredDeathCleanup(player, snapX, snapY, snapZ) {
    try {
@@ -43,6 +95,31 @@ function deferredDeathCleanup(player, snapX, snapY, snapZ) {
                logError('DeathManager', 'Failed to spawn player head', error);
             }
 
+            let items = [];
+            try {
+               items = activeDim.getEntities(createItemQueryOptions(snapX, snapY, snapZ));
+            } catch (error) {
+               logError('DeathManager', 'Failed to query death items', error);
+               freeLoc(spawnLoc);
+               return;
+            }
+
+            // Nothing but revive heads on the ground: a cart would tick
+            // forever to collect nothing, so skip spawning one. Count real
+            // drops, because the head spawn above can fail.
+            let dropCount = 0;
+            for (let ii = 0, iLen = items.length; ii < iLen; ii++) {
+               const entry = items[ii];
+               if (!entry?.isValid) continue;
+               if (entry.typeId === REVIVE_ITEM_ID) continue;
+               dropCount++;
+            }
+
+            if (dropCount === 0) {
+               freeLoc(spawnLoc);
+               return;
+            }
+
             let cart = null;
             try {
                cart = activeDim.spawnEntity('minecraft:hopper_minecart', spawnLoc);
@@ -53,18 +130,8 @@ function deferredDeathCleanup(player, snapX, snapY, snapZ) {
             }
 
             if (!cart || !cart.isValid) return;
-            const cartLoc = cart.location;
-
-            const items = activeDim.getEntities(createItemQueryOptions(snapX, snapY, snapZ));
-            for (let ii = 0, iLen = items.length; ii < iLen; ii++) {
-               const item = items[ii];
-               if (!item || !item.isValid) continue;
-               try {
-                  item.teleport(cartLoc, { dimension: activeDim });
-               } catch (error) {
-                  logError('DeathManager', 'Failed to teleport item to vacuum cart', error);
-               }
-            }
+            trackVacuumCart(cart);
+            teleportItemsToCart(cart, cart.location, activeDim, items, 0);
          } catch (error) {
             logError('DeathManager', 'Item vacuum execution failed', error);
          }
@@ -93,7 +160,7 @@ function processDeathBatch() {
       return;
    }
 
-   system.runTimeout(processDeathBatch, 1);
+   system.runTimeout(safeTask('DeathManager', processDeathBatch), 1);
 }
 
 function showDeathScreenshot(player) {
@@ -104,7 +171,7 @@ function showDeathScreenshot(player) {
    if (deathBatchRunning) return;
 
    setDeathBatchRunning(true);
-   system.run(processDeathBatch);
+   system.run(safeTask('DeathManager', processDeathBatch));
 }
 
 function processVictimDeath(player, victimTeamId, loc) {
@@ -157,7 +224,7 @@ function processVictimDeath(player, victimTeamId, loc) {
    }
 
    setPlayerStats(id, victimPs);
-   if (uhcDeathsObj && player.scoreboardIdentity) uhcDeathsObj.setScore(player.scoreboardIdentity, victimPs.deaths);
+   setStatScore(uhcDeathsObj, player.name, victimPs.deaths);
 
    const teamEntry = teamStats.get(victimTeamId);
    if (teamEntry) {
@@ -185,7 +252,7 @@ function processKillerRewards(killer, victimPlayer, victimTeamId) {
    }
 
    setPlayerStats(killerId, killerPs);
-   if (uhcKillsObj && killer.scoreboardIdentity) uhcKillsObj.setScore(killer.scoreboardIdentity, killerPs.kills);
+   setStatScore(uhcKillsObj, killer.name, killerPs.kills);
 
    mergePlayerStats(killer.name, { kills: 1, teamId: killerTeamId });
 

@@ -6,6 +6,7 @@ import { deathLocation } from '../team/State_Team.js';
 import { getPlayerTeam } from '../team/TeamActions.js';
 import { hasReviveItem, resolvePlayer, sendReviveTeamActionBar } from './ReviveUtil.js';
 import { enqueuePlayerSound } from '../../shared/MessageBatcher.js';
+import { Cooldown } from '../../shared/components/Cooldown.js';
 import { REVIVE_ACTIONBAR_INTERVAL, REVIVE_CANCEL_MOVE_DISTANCE, REVIVE_DURATION_TICKS } from './State_Revive.js';
 
 export default class ReviveSession {
@@ -15,8 +16,8 @@ export default class ReviveSession {
       this.targetId = target.id;
       this.teamId = teamId;
       this.endTick = system.currentTick + REVIVE_DURATION_TICKS;
-      this.lastUiTick = -REVIVE_ACTIONBAR_INTERVAL;
-      this.lastSoundTick = -20;
+      this.uiCooldown = new Cooldown(REVIVE_ACTIONBAR_INTERVAL);
+      this.soundCooldown = new Cooldown(20);
       this.anchorX = loc.x;
       this.anchorY = loc.y;
       this.anchorZ = loc.z;
@@ -88,14 +89,12 @@ export default class ReviveSession {
       }
 
 
-      if (system.currentTick - this.lastUiTick >= REVIVE_ACTIONBAR_INTERVAL) {
-         this.lastUiTick = system.currentTick;
+      if (this.uiCooldown.ready('ui')) {
          const seconds = Math.ceil(remaining / 20);
          sendReviveTeamActionBar(this.teamId, REVIVE_MSG.progress(target.name, seconds));
       }
 
-      if (system.currentTick - this.lastSoundTick >= 20) {
-         this.lastSoundTick = system.currentTick;
+      if (this.soundCooldown.ready('sound')) {
          enqueuePlayerSound(reviver, 'fortnite-Bandage', { volume: 1, pitch: 1 });
       }
 

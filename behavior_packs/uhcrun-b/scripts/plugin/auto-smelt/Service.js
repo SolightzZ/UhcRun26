@@ -2,7 +2,8 @@ import { ItemStack, system } from '@minecraft/server';
 import { enqueueAddEffect } from '../../shared/AddEffectBatcher.js';
 import { getPlayerInventoryContainer } from '../../features/cache/CacheManager.js';
 import { enqueuePlayerMessage, enqueuePlayerSound, enqueuePlayerSetActionBar } from '../../shared/MessageBatcher.js';
-import { dynamicToast, isValidEntity, logError, randomInt } from '../../shared/Util.js';
+import { getHeldItem } from '../../shared/components/HeldItem.js';
+import { createItemQueryOptions, dynamicToast, isValidEntity, logError, randomInt } from '../../shared/Util.js';
 import Model from './Model.js';
 
 const _claimed = new Set();
@@ -45,8 +46,7 @@ class Service {
 
       let tool = null;
 
-      const inv = getPlayerInventoryContainer(player);
-      tool = inv ? (inv.getItem(player.selectedSlotIndex)?.typeId ?? null) : null;
+      tool = getHeldItem(getPlayerInventoryContainer(player), player)?.typeId ?? null;
 
       Model.toolCache.set(playerId, { tool, tick: currentTick });
       return tool;
@@ -115,8 +115,7 @@ class Service {
 
    getEnchantLevel = (player, enchantId) => {
       if (!player?.isValid) return 0;
-      const inv = getPlayerInventoryContainer(player);
-      const tool = inv?.getItem(player.selectedSlotIndex);
+      const tool = getHeldItem(getPlayerInventoryContainer(player), player);
       if (!tool) return 0;
       const enchantable = tool.getComponent('minecraft:enchantable');
       if (!enchantable) return 0;
@@ -158,18 +157,22 @@ class Service {
       spawnStacked(dimension, 'minecraft:lapis_lazuli', 1, pos, (s) => s.setLore(['§7uhc']));
    };
 
-   scheduleBatch = (player, location, action, dimension) => {
-      const dimId = dimension.id;
-      if (!Model.pendingJobs.has(dimId)) Model.pendingJobs.set(dimId, []);
-      Model.pendingJobs.get(dimId).push({ player, location, action, dimension });
+   // 16-block cell key. Jobs in one cell are close together, so the merged
+   // entity query stays small even when 54 players mine far apart.
+   cellKey = (dimension, location) => `${dimension.id}:${location.x >> 4}:${location.z >> 4}`;
 
-      if (Model.scheduledDims.has(dimId)) return;
-      Model.scheduledDims.add(dimId);
+   scheduleBatch = (player, location, action, dimension) => {
+      const key = this.cellKey(dimension, location);
+      if (!Model.pendingJobs.has(key)) Model.pendingJobs.set(key, []);
+      Model.pendingJobs.get(key).push({ player, location, action, dimension });
+
+      if (Model.scheduledCells.has(key)) return;
+      Model.scheduledCells.add(key);
 
       system.runTimeout(() => {
-         Model.scheduledDims.delete(dimId);
-         const jobs = Model.pendingJobs.get(dimId);
-         Model.pendingJobs.delete(dimId);
+         Model.scheduledCells.delete(key);
+         const jobs = Model.pendingJobs.get(key);
+         Model.pendingJobs.delete(key);
          if (jobs) this.flushBatch(jobs);
       }, 2);
    };
@@ -191,11 +194,7 @@ class Service {
          let entities;
          try {
             const singleRadius = Model.getEffectiveRadius();
-            entities = dimension.getEntities({
-               type: 'minecraft:item',
-               location: center,
-               maxDistance: singleRadius,
-            });
+            entities = dimension.getEntities(createItemQueryOptions(center.x, center.y, center.z, singleRadius));
          } catch (error) {
             logError('AutoSmelt', 'Failed to get nearby entities', error);
             return;
@@ -246,15 +245,12 @@ class Service {
          hy = (maxY - minY) / 2,
          hz = (maxZ - minZ) / 2;
       const multiRadius = Model.getEffectiveRadius();
+      const multiR2 = multiRadius * multiRadius;
       const halfDiag = Math.sqrt(hx * hx + hy * hy + hz * hz) + multiRadius;
 
       let allEntities;
       try {
-         allEntities = dimension.getEntities({
-            type: 'minecraft:item',
-            location: center,
-            maxDistance: halfDiag,
-         });
+         allEntities = dimension.getEntities(createItemQueryOptions(center.x, center.y, center.z, halfDiag));
       } catch (error) {
          logError('AutoSmelt', 'Failed to get all entities', error);
          return;
@@ -280,7 +276,7 @@ class Service {
             const dx = el.x - jl.x,
                dy = el.y - jl.y,
                dz = el.z - jl.z;
-            if (dx * dx + dy * dy + dz * dz > Model.getEffectiveR2()) continue;
+            if (dx * dx + dy * dy + dz * dz > multiR2) continue;
 
             _claimed.add(entity.id);
             const result = this.processItem(entity, job.action, job.player, dimension);

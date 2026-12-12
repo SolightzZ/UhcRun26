@@ -1,41 +1,43 @@
 import { system, world } from '@minecraft/server';
 import { CONFIG, TEAMS } from '../../constants/game.js';
 import { enqueueAddEffect } from '../../shared/AddEffectBatcher.js';
+import { batchPlayers } from '../../shared/BatchPlayers.js';
 import { enqueueBroadcast } from '../../shared/MessageBatcher.js';
-import { COMPASS_ITEM, createLoc, freeLoc, getSafeDimension, logError, logWarn, setAdventure, setSpectator } from '../../shared/Util.js';
-import { openMainMenu } from '../../ui/menu/MenuMain.js';
-import { onUseReviveItem } from '../../ui/revive/ReviveUI.js';
+import { COMPASS_ITEM, createLoc, freeLoc, getSafeDimension, logError, logWarn, safeTask, setAdventure, setSpectator } from '../../shared/Util.js';
+import { go } from '../../shared/MenuRouter.js';
 import { purgePlayerCacheOnLeave, rebuildTeamRuntimeState } from '../cache/CacheManager.js';
 import { allPlayersCache, playerCache, playerTeamCache, uhcPlayerIds, uhcPlayersCache } from '../cache/State_Cache.js';
+import { handleDeath } from '../death/DeathManager.js';
 import { isGameRunning, setKdHistoryObj, setTeamKillObj, setUhcDeathsObj, setUhcKillsObj } from '../match/State_Game.js';
 import { cancelReviveForPlayer } from '../revive/ReviveManager.js';
 import { REVIVE_ITEM_ID } from '../revive/State_Revive.js';
-import { handleDeath } from '../death/DeathManager.js';
 import { ensureObjective, refreshScoreboardUI } from '../stats/ScoreboardManager.js';
 import { scheduleSaveStats } from '../stats/StatsManager.js';
-import { addToTeamIndex, deathLocation, playerStats, setPlayerStats, TEAM_LOOKUP, teamStats } from './State_Team.js';
+import { deathLocation, playerStats, setPlayerStats, TEAM_LOOKUP, teamStats } from './State_Team.js';
 import { getCachedPlayers, playerSetupClearItemsKeepCompass, setTeam } from './TeamActions.js';
 import { teleportToSpawn } from './TeleportManager.js';
 
+// True once the startup loader has hydrated playerStats from dynamic
+// properties. Spawn handling must not treat an empty stats map as "this world
+// has no stats": resetAllStats() and addon:clearall empty it on purpose, and
+// using map size here wiped the team of the first player to spawn afterwards.
+let statsHydrated = false;
+
+// shared/BatchPlayers.js owns walking a player list across ticks, so this uses
+// it instead of a local system.runInterval (see AGENTS.md).
 function clearAllPlayerNametags() {
-   let index = 0;
-   const task = system.runInterval(() => {
-      const players = getCachedPlayers();
-      const total = players.length;
-      if (index >= total) {
-         system.clearRun(task);
-         logWarn('TeamManager', 'Clear All Player Nametags');
-         return;
-      }
-      const end = Math.min(index + 3, total);
-      for (let pi = index; pi < end; pi++) {
-         const p = players[pi];
-         if (!p?.isValid) continue;
-         if (p.nameTag === p.name) continue;
-         p.nameTag = p.name;
-      }
-      index = end;
-   }, 3);
+   batchPlayers(
+      getCachedPlayers(),
+      (p) => {
+         if (p.nameTag !== p.name) p.nameTag = p.name;
+      },
+      {
+         batchSize: 3,
+         intervalTicks: 3,
+         logTag: 'TeamManager',
+         onDone: () => logWarn('TeamManager', 'Clear All Player Nametags'),
+      },
+   );
 }
 
 export function showVictoryMessage(winnerTeamId, uhcTick = 0) {
@@ -79,18 +81,31 @@ export function HandlerOnSpawn(ev) {
    playerCache.set(id, player);
 
    const cachedTeamId = playerTeamCache.get(id);
-   const dynamicProp = player.getDynamicProperty(CONFIG.key);
+   let dynamicProp;
+   try {
+      dynamicProp = player.getDynamicProperty(CONFIG.key);
+   } catch (error) {
+      logError('TeamManager', 'Failed to read team dynamic property for ' + player.name, error);
+      dynamicProp = undefined;
+   }
    const propTeamId = typeof dynamicProp === 'string' ? dynamicProp : null;
    const spawnTeamId = cachedTeamId ?? propTeamId;
 
-   const hasStats = playerStats.size > 0;
+   const statsReady = statsHydrated;
 
-   const spawnPs = playerStats.get(id) ?? { kills: 0, deaths: 0 };
+   const storedPs = playerStats.get(id);
+   const prevName = storedPs?.name;
+   const prevTeamId = storedPs?.teamId;
+   const spawnPs = storedPs ?? { kills: 0, deaths: 0 };
    spawnPs.name = player.name;
    if (spawnTeamId) spawnPs.teamId = spawnTeamId;
    setPlayerStats(id, spawnPs);
+   // Spawn fires on every respawn and rejoin. Only mark stats dirty when the
+   // entry actually changed; otherwise each join costs a full serialize plus
+   // two dynamic-property writes.
+   const statsChanged = !storedPs || prevName !== spawnPs.name || prevTeamId !== spawnPs.teamId;
 
-   if (!playerCache.has(id)) {
+   if (!allPlayersCache.some((cached) => cached?.id === id)) {
       allPlayersCache.push(player);
       playerCache.set(id, player);
    }
@@ -120,7 +135,7 @@ export function HandlerOnSpawn(ev) {
    if (isGameRunning && !uhcPlayerIds.has(player.id)) {
       setSpectator(player);
       enqueueAddEffect(player, 'conduit_power', 1, { amplifier: 255, showParticles: false });
-      scheduleSaveStats();
+      if (statsChanged) scheduleSaveStats();
       return;
    }
 
@@ -131,25 +146,29 @@ export function HandlerOnSpawn(ev) {
    }
 
    if (!dynamicTeam) {
-      scheduleSaveStats();
+      if (statsChanged) scheduleSaveStats();
       return;
    }
 
-   const inCache = playerTeamCache.has(id);
-
-   if ((!inCache && !isGameRunning && hasStats) || uhcPlayerIds.has(player.id)) {
-      addToTeamIndex(dynamicTeam, id);
-   }
-
-   if (hasStats && (inCache || isGameRunning || uhcPlayerIds.has(player.id))) {
-      setTeam(player, dynamicTeam, { scheduleSave: false });
-      scheduleSaveStats();
+   // statsReady means the saved stats/team data is loaded, so the saved team is
+   // trusted. The old code only restored a team when the player was already in
+   // playerTeamCache, but that cache is cleared on leave, so every leave/rejoin
+   // before the match wiped the player's team (and left a stale team index row).
+   if (statsReady) {
+      setTeam(player, dynamicTeam);
+      if (statsChanged) scheduleSaveStats();
    } else {
       for (let ti = 0, tLen = TEAMS.length; ti < tLen; ti++) {
          const tid = TEAMS[ti].id;
          if (player.hasTag(tid)) player.removeTag(tid);
       }
       player.setDynamicProperty(CONFIG.key, undefined);
+      playerTeamCache.delete(id);
+      if (spawnPs.teamId) {
+         spawnPs.teamId = null;
+         setPlayerStats(id, spawnPs);
+         scheduleSaveStats();
+      }
       if (player.nameTag !== player.name) player.nameTag = player.name;
    }
 }
@@ -169,13 +188,13 @@ export function HandlerRevive(ev) {
    const itemId = itemStack?.typeId;
 
    if (itemId === REVIVE_ITEM_ID) {
-      system.run(() => onUseReviveItem(source));
+      system.run(safeTask('TeamManager', () => go(source, 'revive')));
       return;
    }
 
    if (itemId !== COMPASS_ITEM) return;
    if (!source.hasTag(CONFIG.adminTag) && uhcPlayerIds.has(source.id)) return;
-   system.run(() => openMainMenu(source));
+   system.run(safeTask('TeamManager', () => go(source, 'main')));
 }
 
 export function HandlerStartupTeam() {
@@ -203,11 +222,23 @@ export function HandlerStartupTeam() {
    }
 }
 
-function loadStatsFromWorld(key, map, label, validateKey, mapper) {
+function loadStatsFromWorld(key, map, label, validateKey, mapper, versionedField) {
    const raw = world.getDynamicProperty(key);
    const parsed = safeParseDynamicMap(raw, label);
    if (!parsed) return;
-   const entries = Object.entries(parsed);
+
+   // v1+ payloads wrap the map ({ v: 1, players: { ... } }); older saves are
+   // the flat map itself. Player ids are UUIDs, so a numeric `v` key can only
+   // be the wrapper marker.
+   let data = parsed;
+   if (versionedField && Number.isFinite(Number(parsed.v))) {
+      const wrapped = parsed[versionedField];
+      if (wrapped && typeof wrapped === 'object' && !Array.isArray(wrapped)) {
+         data = wrapped;
+      }
+   }
+
+   const entries = Object.entries(data);
    for (let ei = 0, eLen = entries.length; ei < eLen; ei++) {
       const [k, v] = entries[ei];
       if (!v) continue;
@@ -240,11 +271,16 @@ export function HandlerStartupStats() {
             name: typeof v.name === 'string' ? v.name : undefined,
             teamId: typeof v.teamId === 'string' ? v.teamId : undefined,
          }),
+         'players',
       );
 
       logWarn('TeamManager', 'Stats loaded from dynamic properties.');
    } catch (error) {
       logError('TeamManager', 'Failed to load stats from dynamic properties', error);
+   } finally {
+      // The load is over, whatever it returned. Leaving this false after a
+      // failed read made every later spawn strip the player's team.
+      statsHydrated = true;
    }
 }
 

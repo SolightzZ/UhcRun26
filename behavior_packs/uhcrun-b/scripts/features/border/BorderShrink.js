@@ -66,15 +66,16 @@ class BorderManagerShrink {
 
       const elapsed = ctx.uhcTick - ctx.shrinkStartTick;
       const progress = Math.min(1, elapsed / ctx.shrinkDuration);
-      const newRadius = Math.round(ctx.startRadius + (ctx.targetRadius - ctx.startRadius) * progress);
+      const finished = progress >= 1;
+      // Pick the final radius first, so the last step syncs the geometry once
+      // instead of writing the same bounds twice.
+      const newRadius = finished ? ctx.targetRadius : Math.round(ctx.startRadius + (ctx.targetRadius - ctx.startRadius) * progress);
 
       if (newRadius !== ctx.borderRadius) {
          ctx.borderRadius = newRadius;
          this.borderManagerSyncGeometry();
       }
-      if (progress >= 1) {
-         ctx.borderRadius = ctx.targetRadius;
-         this.borderManagerSyncGeometry();
+      if (finished) {
          ctx.targetRadius = null;
          ctx.currentBorderColor = borderColors.blue;
       }

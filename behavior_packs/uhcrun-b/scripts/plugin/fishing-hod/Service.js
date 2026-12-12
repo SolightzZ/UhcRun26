@@ -1,4 +1,4 @@
-import { applyKnockbackXZ, normalizeXZ } from '../../shared/Util.js';
+import { applyKnockbackFromView } from '../../shared/Util.js';
 import model from './Model.js';
 
 class Service {
@@ -6,9 +6,7 @@ class Service {
 
     applyKnockback = (target, source) => {
       if (!this.isValidPvP(target, source)) return;
-      const dir = source.getViewDirection();
-      const { nx, nz } = normalizeXZ(dir.x, dir.z);
-      applyKnockbackXZ(target, nx, nz, model.KB_H, model.KB_V, model.KB_H);
+      applyKnockbackFromView(target, source, model.KB_H, model.KB_V, model.KB_H);
    };
 }
 

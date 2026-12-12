@@ -2,10 +2,11 @@ import { system } from '@minecraft/server';
 import { CONFIG, MENU_MSG } from '../constants/game.js';
 import { isGameRunning } from '../features/match/State_Game.js';
 import { enqueuePlayerMessage } from '../shared/MessageBatcher.js';
+import { safeTask } from '../shared/Util.js';
 import { showTeleportForm } from '../ui/menu/MenuTeleport.js';
 
 export function tpa(player) {
-   system.run(() => {
+   system.run(safeTask('tpa', () => {
       if (!player?.isValid) return;
       if (!isGameRunning) return;
       if (player.hasTag(CONFIG.adminTag)) {
@@ -17,5 +18,5 @@ export function tpa(player) {
          return;
       }
       showTeleportForm(player, false);
-   });
+   }));
 }

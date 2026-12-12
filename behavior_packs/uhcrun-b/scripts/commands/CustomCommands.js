@@ -2,6 +2,7 @@ import { CommandPermissionLevel, CustomCommandStatus, system } from '@minecraft/
 import { logError } from '../shared/Util.js';
 import { openMainMenu } from '../ui/menu/MenuMain.js';
 import { uhcCheck, uhcClear, uhcClearAll } from './cacheCommands.js';
+import { uhcDb } from './dbCommands.js';
 import { tpa } from './teleport.js';
 import { uhcEnd, uhcReset, uhcSetup, uhcStart } from './uhcCommands.js';
 
@@ -75,6 +76,11 @@ const CommandMap = {
    'addon:check': {
       description: 'Check current sizes of UHC runtime caches',
       handler: uhcCheck,
+      permission: CommandPermissionLevel.GameDirectors,
+   },
+   'addon:db': {
+      description: 'Report stored dynamic-property sizes and scoreboard participant counts',
+      handler: uhcDb,
       permission: CommandPermissionLevel.GameDirectors,
    },
    'addon:clear': {

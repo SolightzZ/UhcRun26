@@ -98,8 +98,11 @@ class Model {
          });
       },
    });
+   // Jobs are grouped per 16-block cell, not per dimension: one batch per
+   // dimension made the entity query span the whole map (measured maxDistance
+   // 568 with 40 miners spread over the scatter radius).
    pendingJobs = new Map();
-   scheduledDims = new Set();
+   scheduledCells = new Set();
 
    getEffectiveRadius() {
       const count = uhcPlayersCache.length;
@@ -108,10 +111,6 @@ class Model {
       return ADAPTIVE_RADIUS.BASE;
    }
 
-   getEffectiveR2() {
-      const r = this.getEffectiveRadius();
-      return r * r;
-   }
 }
 
 export default new Model();

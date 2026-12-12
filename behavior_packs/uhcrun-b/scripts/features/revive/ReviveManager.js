@@ -2,7 +2,8 @@ import { system } from '@minecraft/server';
 import { REVIVE_MSG } from '../../constants/game.js';
 import { enqueueAddEffect, enqueueRemoveEffect } from '../../shared/AddEffectBatcher.js';
 import { enqueueBroadcast, enqueuePlayerSound } from '../../shared/MessageBatcher.js';
-import { createLoc, dynamicToast, freeLoc, logError, setSurvival, TEX_CANCEL, TEX_HEART } from '../../shared/Util.js';
+import { warnSlowTick } from '../../shared/Debug.js';
+import { createLoc, dynamicToast, freeLoc, logError, nowMs, setSurvival, TEX_CANCEL, TEX_HEART } from '../../shared/Util.js';
 import { uhcPlayerIds, uhcPlayersCache } from '../cache/State_Cache.js';
 import { isGameRunning } from '../match/State_Game.js';
 import { scheduleSaveStats } from '../stats/StatsManager.js';
@@ -11,14 +12,14 @@ import { getPlayerTeam } from '../team/TeamActions.js';
 import { notifyReviverCooldown } from './ReviveCooldown.js';
 import ReviveSession from './ReviveSession.js';
 import { removeOneReviveItem, resolvePlayer, sendReviveTeamActionBar } from './ReviveUtil.js';
-import { REVIVE_COOLDOWN_TICKS, reviveIntervalId, reviverCooldown, reviverSessions, reviveSessions, setReviveIntervalId, stopReviveTickIfIdle } from './State_Revive.js';
+import { reviveCooldown, reviveIntervalId, reviverSessions, reviveSessions, setReviveIntervalId, stopReviveTickIfIdle } from './State_Revive.js';
 
-function cancelReviveSession(targetId, reason) {
+function cancelReviveSession(targetId) {
    const session = reviveSessions.get(targetId);
    if (!session) return;
 
    reviveSessions.delete(targetId);
-   reviverSessions.delete(session.reviverId ?? session.reviverId);
+   reviverSessions.delete(session.reviverId);
    stopReviveTickIfIdle();
 }
 
@@ -29,19 +30,19 @@ function finishRevive(targetId) {
    const reviver = resolvePlayer(session.reviverId);
    const target = resolvePlayer(targetId);
    if (!reviver || !target) {
-      cancelReviveSession(targetId, REVIVE_MSG.cancel);
+      cancelReviveSession(targetId);
       return;
    }
 
    if (!removeOneReviveItem(reviver)) {
-      cancelReviveSession(targetId, REVIVE_MSG.needHead);
+      cancelReviveSession(targetId);
       return;
    }
 
    const teamId = session.teamId;
    reviveSessions.delete(targetId);
    reviverSessions.delete(session.reviverId);
-   reviverCooldown.set(session.reviverId, system.currentTick + REVIVE_COOLDOWN_TICKS);
+   reviveCooldown.start(session.reviverId);
    stopReviveTickIfIdle();
 
    deleteDeathLocation(targetId);
@@ -126,7 +127,13 @@ function updateRevives() {
 
 function startReviveTick() {
    if (reviveIntervalId !== null) return;
-   setReviveIntervalId(system.runInterval(updateRevives, 5));
+   setReviveIntervalId(
+      system.runInterval(() => {
+         const startedAt = nowMs();
+         updateRevives();
+         warnSlowTick('Revive', nowMs() - startedAt);
+      }, 5),
+   );
 }
 
 function startRevive(reviver, target) {
@@ -186,12 +193,12 @@ export function cancelReviveForPlayer(playerId) {
 
    const targetId = reviverSessions.get(playerId);
    if (targetId) {
-      cancelReviveSession(targetId, REVIVE_MSG.cancelEn);
+      cancelReviveSession(targetId);
    }
 
    if (reviveSessions.has(playerId)) {
-      cancelReviveSession(playerId, REVIVE_MSG.cancelEn);
+      cancelReviveSession(playerId);
    }
 
-   reviverCooldown.delete(playerId);
+   reviveCooldown.clear(playerId);
 }

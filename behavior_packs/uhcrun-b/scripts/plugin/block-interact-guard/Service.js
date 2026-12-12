@@ -12,12 +12,6 @@ class Service {
       return result;
    };
 
-   nextShulkerSound = () => {
-      const sound = model.SHULKER_SOUNDS[model.shulkerSoundIdx];
-      model.shulkerSoundIdx = (model.shulkerSoundIdx + 1) % model.SHULKER_SOUNDS.length;
-      return sound;
-   };
-
    handleEnderChest = (event, player) => {
       event.cancel = true;
       if (!player?.isValid) return;
@@ -29,7 +23,7 @@ class Service {
       system.run(() => {
          if (!player?.isValid) return;
          player.applyKnockback({ x: kbX, z: kbZ }, 0.5);
-         enqueuePlayerSound(player, this.nextShulkerSound());
+         enqueuePlayerSound(player, model.soundCycle.next());
       });
    };
 }

@@ -1,5 +1,4 @@
 import { enqueuePlayerActionBar } from '../../shared/MessageBatcher.js';
-import { logError } from '../../shared/Util.js';
 import { getPlayerInventoryContainer } from '../cache/CacheManager.js';
 import { playerCache, playerTeamCache } from '../cache/State_Cache.js';
 import { deathLocation, teamPlayerIndex } from '../team/State_Team.js';
@@ -11,9 +10,11 @@ export function resolvePlayer(id) {
    return player?.isValid ? player : null;
 }
 
-export function hasReviveItem(player) {
+// Find the first revive item in the hotbar. One scan, so the range and the
+// amount check live in one place.
+function findReviveItemSlot(player) {
    const container = getPlayerInventoryContainer(player);
-   if (!container) return false;
+   if (!container) return { container: null, slot: -1 };
 
    const maxSlot = Math.min(9, container.size);
    for (let slot = 0; slot < maxSlot; slot++) {
@@ -21,35 +22,30 @@ export function hasReviveItem(player) {
       if (!item) continue;
       if (item.typeId !== REVIVE_ITEM_ID) continue;
       if ((item.amount ?? 0) <= 0) continue;
-      return true;
+      return { container, slot };
    }
 
-   return false;
+   return { container, slot: -1 };
+}
+
+export function hasReviveItem(player) {
+   return findReviveItemSlot(player).slot !== -1;
 }
 
 export function removeOneReviveItem(player) {
-   const container = getPlayerInventoryContainer(player);
-   if (!container) return false;
+   const { container, slot } = findReviveItemSlot(player);
+   if (!container || slot === -1) return false;
 
-   const maxSlot = Math.min(9, container.size);
-   for (let slot = 0; slot < maxSlot; slot++) {
-      const item = container.getItem(slot);
-      if (!item) continue;
-      if (item.typeId !== REVIVE_ITEM_ID) continue;
+   const item = container.getItem(slot);
+   if (!item) return false;
 
-      const amount = item.amount ?? 0;
-      if (amount <= 0) continue;
-
-      if (amount === 1) {
-         container.setItem(slot, undefined);
-      } else {
-         item.amount = amount - 1;
-         container.setItem(slot, item);
-      }
-      return true;
+   if (item.amount <= 1) {
+      container.setItem(slot, undefined);
+   } else {
+      item.amount = item.amount - 1;
+      container.setItem(slot, item);
    }
-
-   return false;
+   return true;
 }
 
 export function sendReviveTeamActionBar(teamId, message) {

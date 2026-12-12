@@ -1,6 +1,6 @@
 import { system } from '@minecraft/server';
-import { NPCS, NPC_QUERY_OPTIONS, UI, generateStatsHash, resetCache } from '../../constants/leaderboard.js';
-import { getOverworld, logError } from '../../shared/Util.js';
+import { lbNpcCache, NPCS, NPC_QUERY_OPTIONS, UI, generateStatsHash, resetCache } from '../../constants/leaderboard.js';
+import { getOverworld, logError, safeTask } from '../../shared/Util.js';
 import { refreshPlayerCaches } from '../cache/CacheManager.js';
 import { getStats, getTeamText } from './LeaderboardData.js';
 import { getDeathsText, getPlayerText } from './LeaderboardFormat.js';
@@ -21,7 +21,21 @@ function collectNpcsByTag(allNpcs) {
    return { pNpcs: playerNpcs, tNpcs: teamNpcs, dNpcs: deathNpcs };
 }
 
-export function renderBoard() {
+// Returns the cached NPC list while every cached entity is still valid, so a
+// render only scans the dimension when an NPC was removed or respawned.
+function getBoardNpcs() {
+   if (lbNpcCache.length > 0) {
+      let allValid = true;
+      for (let i = 0; i < lbNpcCache.length; i++) {
+         if (!lbNpcCache[i]?.isValid) {
+            allValid = false;
+            break;
+         }
+      }
+      if (allValid) return lbNpcCache;
+      lbNpcCache.length = 0;
+   }
+
    const overworldDimension = getOverworld();
    let allNpcs = [];
 
@@ -29,8 +43,18 @@ export function renderBoard() {
       allNpcs = overworldDimension.getEntities(NPC_QUERY_OPTIONS);
    } catch (error) {
       logError('LeaderboardNPC', 'Error getting NPCs', error);
-      return;
+      return [];
    }
+
+   for (let ni = 0; ni < allNpcs.length; ni++) {
+      if (allNpcs[ni]?.isValid) lbNpcCache.push(allNpcs[ni]);
+   }
+
+   return lbNpcCache;
+}
+
+export function renderBoard() {
+   const allNpcs = getBoardNpcs();
 
    if (!allNpcs.length) return;
 
@@ -103,10 +127,13 @@ function spawnLeaderboardNPCNow() {
                newNpcEntity.addTag('lb:deaths');
             }
          } catch (error) {
-            // ingnore
+            logError('LeaderboardNPC', 'Failed to spawn leaderboard NPC ' + ni, error);
          }
       }
 
+      // The old NPCs are gone, so the cached list and the cached text must go
+      // too. This is the one place that invalidates them.
+      resetCache();
       updateLeaderboard();
    } catch (error) {
       logError('LeaderboardNPC', 'Failed to spawn leaderboard NPC', error);
@@ -123,14 +150,16 @@ function scheduleBoardRender({ refreshPlayers, delay }) {
    boardTaskNeedsPlayerRefresh = boardTaskNeedsPlayerRefresh || refreshPlayers;
    if (boardTaskPending) return;
    boardTaskPending = true;
-   system.runTimeout(() => {
+   system.runTimeout(safeTask('Leaderboard', () => {
       const needRefresh = boardTaskNeedsPlayerRefresh;
       boardTaskPending = false;
       boardTaskNeedsPlayerRefresh = false;
-      resetCache();
+      // Do not reset the text cache here: the render itself reuses it and a
+      // reset would rebuild every panel on every join. The cache is keyed by
+      // a stats hash, so a changed score still rebuilds that panel.
       if (needRefresh) refreshPlayerCaches();
       renderBoard();
-   }, delay);
+   }), delay);
 }
 
 export function updateLeaderboard() {
@@ -142,7 +171,7 @@ export function refreshLeaderboard() {
 }
 
 export function spawnLeaderboardNPC() {
-   system.runTimeout(spawnLeaderboardNPCNow, 20);
+   system.runTimeout(safeTask('LeaderboardNPC', spawnLeaderboardNPCNow), 20);
 }
 
 export function HandlerCancelNPC(eventData) {

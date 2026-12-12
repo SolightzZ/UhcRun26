@@ -1,4 +1,5 @@
 import { EnchantmentType } from '@minecraft/server';
+import { Cooldown } from '../../shared/components/Cooldown.js';
 import { LRUMap } from '../../shared/LRUMap.js';
 
 class Model {
@@ -24,6 +25,7 @@ class Model {
 
    ENCHANT_WINDOW_TICKS = 3;
    lastEnchantTick = new LRUMap(70, 100);
+   cooldown = new Cooldown(this.ENCHANT_WINDOW_TICKS, this.lastEnchantTick);
 }
 
 export default new Model();

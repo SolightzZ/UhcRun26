@@ -6,7 +6,8 @@ import { enqueuePlayerMessage } from '../../shared/MessageBatcher.js';
 import { TEAM_LOOKUP } from '../../features/team/State_Team.js';
 import { AdminTeleport, getOtherUhcPlayers, playerTeleport, teleportGetAllPlayers } from '../../features/team/TeleportManager.js';
 import { logError } from '../../shared/Util.js';
-import { go, setNav } from '../MenuRouter.js';
+import { go, setNav } from '../../shared/MenuRouter.js';
+import { showForm } from '../../shared/ShowForm.js';
 
 export function showTeleportForm(player, isAdmin) {
    if (!player) return;
@@ -50,31 +51,25 @@ export function showTeleportForm(player, isAdmin) {
       buttonMap.push({ type: 'back' });
    }
 
-   form
-      .show(player)
-      .then((res) => {
-         if (!res) return;
-         if (res.canceled) return;
-         const action = buttonMap[res.selection];
-         if (!action) return;
-         switch (action.type) {
-            case 'random':
-               teleportRandom(player, mode.isAdmin);
-               break;
-            case 'all':
-               teleportShowAllPlayers(player, mode);
-               break;
-            case 'team':
-               teleportShowTeamPlayers(player, action.teamId, mode);
-               break;
-            case 'back':
-               go(player, 'admin');
-               break;
-         }
-      })
-      .catch((error) => {
-         logError('TeleportMenu', 'showTeleportForm error', error);
-      });
+   showForm(player, form, 'TeleportMenu', 'showTeleportForm error').then((res) => {
+      if (!res) return;
+      const action = buttonMap[res.selection];
+      if (!action) return;
+      switch (action.type) {
+         case 'random':
+            teleportRandom(player, mode.isAdmin);
+            break;
+         case 'all':
+            teleportShowAllPlayers(player, mode);
+            break;
+         case 'team':
+            teleportShowTeamPlayers(player, action.teamId, mode);
+            break;
+         case 'back':
+            go(player, 'admin');
+            break;
+      }
+   });
 }
 
 setNav('teleport', showTeleportForm);
@@ -109,14 +104,9 @@ function teleportShowAllPlayers(player, mode) {
    if (others.length === 0) {
       form.body(MENU_MSG.noPlayersAvailable);
       form.button(MENU_MSG.back);
-      form
-         .show(player)
-         .then(() => {
-            showTeleportForm(player, mode.isAdmin);
-         })
-         .catch((error) => {
-            logError('TeleportMenu', 'teleportShowAllPlayers form error (empty)', error);
-         });
+      showForm(player, form, 'TeleportMenu', 'teleportShowAllPlayers form error (empty)').then(() => {
+         showTeleportForm(player, mode.isAdmin);
+      });
       return;
    }
 
@@ -134,22 +124,16 @@ function teleportShowAllPlayers(player, mode) {
    }
 
    form.button(MENU_MSG.back);
-   form
-      .show(player)
-      .then((res) => {
-         if (!res) return;
-         if (res.canceled) return;
-         if (res.selection === targetIds.length) {
-            showTeleportForm(player, mode.isAdmin);
-            return;
-         }
-         const target = playerCache.get(targetIds[res.selection]);
-         if (!target?.isValid) return;
-         mode.doTeleport(player, target);
-      })
-      .catch((error) => {
-         logError('TeleportMenu', 'teleportShowAllPlayers form error', error);
-      });
+   showForm(player, form, 'TeleportMenu', 'teleportShowAllPlayers form error').then((res) => {
+      if (!res) return;
+      if (res.selection === targetIds.length) {
+         showTeleportForm(player, mode.isAdmin);
+         return;
+      }
+      const target = playerCache.get(targetIds[res.selection]);
+      if (!target?.isValid) return;
+      mode.doTeleport(player, target);
+   });
 }
 
 function teleportShowTeamPlayers(player, teamId, mode) {
@@ -164,12 +148,7 @@ function teleportShowTeamPlayers(player, teamId, mode) {
    if (teamPlayers.length === 0) {
       form.body(MENU_MSG.noPlayersAvailable);
       form.button(MENU_MSG.back);
-      return form
-         .show(player)
-         .then(() => showTeleportForm(player, mode.isAdmin))
-         .catch((error) => {
-            logError('TeleportMenu', 'teleportShowTeamPlayers form error (empty)', error);
-         });
+      return showForm(player, form, 'TeleportMenu', 'teleportShowTeamPlayers form error (empty)').then(() => showTeleportForm(player, mode.isAdmin));
    }
 
    for (const target of teamPlayers) {
@@ -178,16 +157,11 @@ function teleportShowTeamPlayers(player, teamId, mode) {
    }
    form.button(MENU_MSG.back);
 
-   form
-      .show(player)
-      .then((res) => {
-         if (!res || res.canceled) return;
-         if (res.selection === targetIds.length) return showTeleportForm(player, mode.isAdmin);
-         const picked = playerCache.get(targetIds[res.selection]);
-         if (!picked?.isValid) return;
-         mode.doTeleport(player, picked);
-      })
-      .catch((error) => {
-         logError('TeleportMenu', 'teleportShowTeamPlayers form error', error);
-      });
+   showForm(player, form, 'TeleportMenu', 'teleportShowTeamPlayers form error').then((res) => {
+      if (!res) return;
+      if (res.selection === targetIds.length) return showTeleportForm(player, mode.isAdmin);
+      const picked = playerCache.get(targetIds[res.selection]);
+      if (!picked?.isValid) return;
+      mode.doTeleport(player, picked);
+   });
 }

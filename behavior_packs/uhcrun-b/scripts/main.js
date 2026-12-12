@@ -24,4 +24,5 @@ import './ui/menu/MenuInfo.js';
 import './ui/menu/MenuMain.js';
 import './ui/menu/MenuTeleport.js';
 import './ui/rank/RankUI.js';
+import './ui/revive/ReviveUI.js';
 import './ui/team/TeamActionsUI.js';

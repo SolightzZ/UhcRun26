@@ -8,7 +8,9 @@ import { getDeadPlayersInTeam, hasReviveItem, resolvePlayer } from '../../featur
 import { deathLocation } from '../../features/team/State_Team.js';
 import { getPlayerTeam } from '../../features/team/TeamActions.js';
 import { enqueuePlayerSound } from '../../shared/MessageBatcher.js';
-import { logError, SND_BASS, TEX_CANCEL, TEX_HEART } from '../../shared/Util.js';
+import { setNav } from '../../shared/MenuRouter.js';
+import { SND_BASS, TEX_CANCEL, TEX_HEART } from '../../shared/Util.js';
+import { showForm } from '../../shared/ShowForm.js';
 
 function openReviveUI(player, deadList) {
    if (!player?.isValid) return;
@@ -25,28 +27,23 @@ function openReviveUI(player, deadList) {
    }
 
    form.button(REVIVE_MSG.uiBack, TEX_CANCEL);
-   form
-      .show(player)
-      .then((res) => {
-         if (!res || res.canceled) return;
-         if (res.selection === targetIds.length) return;
+   showForm(player, form, 'ReviveUI', 'openReviveUI form error').then((res) => {
+      if (!res) return;
+      if (res.selection === targetIds.length) return;
 
-         const targetId = targetIds[res.selection];
-         if (!targetId) return;
+      const targetId = targetIds[res.selection];
+      if (!targetId) return;
 
-         const target = resolvePlayer(targetId);
-         if (!target) return;
-         if (!deathLocation.has(targetId)) return;
-         if (getPlayerTeam(target) !== reviverTeamId) return;
+      const target = resolvePlayer(targetId);
+      if (!target) return;
+      if (!deathLocation.has(targetId)) return;
+      if (getPlayerTeam(target) !== reviverTeamId) return;
 
-         tryStartRevive(player, target);
-      })
-      .catch((error) => {
-         logError('ReviveUI', 'openReviveUI form error', error);
-      });
+      tryStartRevive(player, target);
+   });
 }
 
-export function onUseReviveItem(player) {
+export function openReviveFlow(player) {
    if (!player?.isValid) return;
    if (!isGameRunning) return;
    if (!uhcPlayerIds.has(player.id)) return;
@@ -63,3 +60,7 @@ export function onUseReviveItem(player) {
 
    openReviveUI(player, deadList);
 }
+
+// Registered here, not imported by features/: the revive feature asks the
+// router for 'revive', so `features/team` never imports `ui/`.
+setNav('revive', openReviveFlow);

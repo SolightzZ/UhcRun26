@@ -4,8 +4,9 @@ import { playerCache, playerTeamCache } from '../../features/cache/State_Cache.j
 import { kdHistoryObj } from '../../features/match/State_Game.js';
 import { TEAM_INDEX_MAP, TEAM_LOOKUP } from '../../features/team/State_Team.js';
 import { clearAllTeams, getCachedPlayers, getPlayerTeam, joinTeam, leaveTeam } from '../../features/team/TeamActions.js';
-import { logError, logWarn } from '../../shared/Util.js';
-import { go } from '../MenuRouter.js';
+import { logWarn, stripColors } from '../../shared/Util.js';
+import { go } from '../../shared/MenuRouter.js';
+import { showForm } from '../../shared/ShowForm.js';
 
 export function Managements(admin) {
    const form = new ActionFormData();
@@ -17,12 +18,7 @@ export function Managements(admin) {
    if (pLen === 0) {
       form.body(MENU_MSG.noPlayersInManagement);
       form.button(MENU_MSG.back);
-      return form
-         .show(admin)
-         .then(() => go(admin, 'admin'))
-         .catch((error) => {
-            logError('AdminMenu', 'Managements form error (empty)', error);
-         });
+      return showForm(admin, form, 'AdminMenu', 'Managements form error (empty)').then(() => go(admin, 'admin'));
    }
 
    players.forEach((p) => {
@@ -35,21 +31,16 @@ export function Managements(admin) {
 
    form.button(MENU_MSG.back);
 
-   form
-      .show(admin)
-      .then((res) => {
-         if (!res || res.canceled) return;
-         if (res.selection === playerIds.length) {
-            go(admin, 'admin');
-            return;
-         }
-         const target = playerCache.get(playerIds[res.selection]);
-         if (!target?.isValid) return;
-         editPlayerMenu(admin, target);
-      })
-      .catch((error) => {
-         logError('AdminMenu', 'Managements form error', error);
-      });
+   showForm(admin, form, 'AdminMenu', 'Managements form error').then((res) => {
+      if (!res) return;
+      if (res.selection === playerIds.length) {
+         go(admin, 'admin');
+         return;
+      }
+      const target = playerCache.get(playerIds[res.selection]);
+      if (!target?.isValid) return;
+      editPlayerMenu(admin, target);
+   });
 }
 
 function editPlayerMenu(admin, target) {
@@ -67,29 +58,24 @@ function editPlayerMenu(admin, target) {
    }
 
    form.button('Back');
-   form
-      .show(admin)
-      .then((res) => {
-         if (!res || res.canceled) return;
+   showForm(admin, form, 'AdminMenu', 'editPlayerMenu form error').then((res) => {
+      if (!res) return;
 
-         if (res.selection === 0) {
-            leaveTeam(target);
-            admin.sendMessage(`[x] §f${target.name} §chas been removed from their team.`);
-            return Managements(admin);
-         }
+      if (res.selection === 0) {
+         leaveTeam(target);
+         admin.sendMessage(`[x] §f${target.name} §chas been removed from their team.`);
+         return Managements(admin);
+      }
 
-         if (res.selection <= TEAMS.length) {
-            const selectedTeam = TEAMS[res.selection - 1];
-            joinTeam(target, selectedTeam.id);
-            admin.sendMessage(`[/] §aMoved §f${target.name} §ato ${selectedTeam.color}${selectedTeam.name}§a.`);
-            return Managements(admin);
-         }
+      if (res.selection <= TEAMS.length) {
+         const selectedTeam = TEAMS[res.selection - 1];
+         joinTeam(target, selectedTeam.id);
+         admin.sendMessage(`[/] §aMoved §f${target.name} §ato ${selectedTeam.color}${selectedTeam.name}§a.`);
+         return Managements(admin);
+      }
 
-         Managements(admin);
-      })
-      .catch((error) => {
-         logError('AdminMenu', 'editPlayerMenu form error', error);
-      });
+      Managements(admin);
+   });
 }
 
 export function clearTeams(player) {
@@ -99,16 +85,11 @@ export function clearTeams(player) {
       .body(MENU_MSG.clearTeamsConfirm)
       .button('§cYes', 'textures/ui/container_weight_bar_full')
       .button('§9No', 'textures/ui/container_weight_bar_fill');
-   form
-      .show(player)
-      .then((res) => {
-         if (!res || res.canceled) return;
-         if (res.selection !== 0) return;
-         clearAllTeams(player);
-      })
-      .catch((error) => {
-         logError('AdminMenu', 'clearTeams form error', error);
-      });
+   showForm(player, form, 'AdminMenu', 'clearTeams form error').then((res) => {
+      if (!res) return;
+      if (res.selection !== 0) return;
+      clearAllTeams(player);
+   });
 }
 
 export function playerLists(player) {
@@ -154,24 +135,18 @@ export function playerLists(player) {
    const backIndex = count + 1;
    form.button(MENU_MSG.console, 'textures/ui/icons/icon_fall');
    form.button(MENU_MSG.back);
-   form
-      .show(player)
-      .then((res) => {
-         if (!res) return;
-         if (res.canceled) return;
-         if (res.selection === consoleIndex) {
-            logWarn('AdminMenu', 'Player List\n' + consoleBody.trimEnd());
-            go(player, 'admin');
-            return;
-         }
-         if (res.selection === backIndex) {
-            go(player, 'admin');
-            return;
-         }
-      })
-      .catch((error) => {
-         logError('AdminMenu', 'playerLists form error', error);
-      });
+   showForm(player, form, 'AdminMenu', 'playerLists form error').then((res) => {
+      if (!res) return;
+      if (res.selection === consoleIndex) {
+         logWarn('AdminMenu', 'Player List\n' + consoleBody.trimEnd());
+         go(player, 'admin');
+         return;
+      }
+      if (res.selection === backIndex) {
+         go(player, 'admin');
+         return;
+      }
+   });
 }
 
 export function killList(player) {
@@ -206,19 +181,13 @@ export function killList(player) {
       form.body('History is empty.');
       form.button('Console');
       form.button('Back', 'textures/ui/arrow_left_white');
-      form
-         .show(player)
-         .then((res) => {
-            if (!res) return;
-            if (res.canceled) return;
-            if (res.selection === 0) {
-               logWarn('AdminMenu', 'KD History is empty.');
-            }
-            go(player, 'admin');
-         })
-         .catch((error) => {
-            logError('AdminMenu', 'killList form error (empty history)', error);
-         });
+      showForm(player, form, 'AdminMenu', 'killList form error (empty history)').then((res) => {
+         if (!res) return;
+         if (res.selection === 0) {
+            logWarn('AdminMenu', 'KD History is empty.');
+         }
+         go(player, 'admin');
+      });
       return;
    }
 
@@ -232,18 +201,11 @@ export function killList(player) {
    form.body(body);
    form.button('Console', 'textures/ui/icons/icon_fall');
    form.button('Back');
-   form
-      .show(player)
-      .then((res) => {
-         if (!res) return;
-         if (res.canceled) return;
-         if (res.selection === 0) {
-            const plain = body.replace(/§./g, '');
-            logWarn('AdminMenu', 'KD Dump:\n' + plain);
-         }
-         go(player, 'admin');
-      })
-      .catch((error) => {
-         logError('AdminMenu', 'killList form error', error);
-      });
+   showForm(player, form, 'AdminMenu', 'killList form error').then((res) => {
+      if (!res) return;
+      if (res.selection === 0) {
+         logWarn('AdminMenu', 'KD Dump:\n' + stripColors(body));
+      }
+      go(player, 'admin');
+   });
 }

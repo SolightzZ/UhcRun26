@@ -33,9 +33,6 @@ export function setTeamStats(id, s) {
 export function setPlayerStats(id, s) {
    playerStats.set(id, s);
 }
-export function deletePlayerStats(id) {
-   playerStats.delete(id);
-}
 export function clearPlayerStats() {
    playerStats.clear();
 }

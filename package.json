@@ -1,0 +1,32 @@
+{
+  "name": "uhcrun-dev",
+  "version": "1.0.0",
+  "description": "<p align=\"center\">   <img src=\"resource_packs/uhcrun-r/textures/ui/title.png\" alt=\"UHCRun Logo\" width=\"600\"> </p>",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/SolightzZ/UhcRun26.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/SolightzZ/UhcRun26/issues"
+  },
+  "homepage": "https://github.com/SolightzZ/UhcRun26#readme",
+  "dependencies": {
+    "@minecraft/common": "1.3.0",
+    "@minecraft/debug-utilities": "1.0.0-beta.1.26.70-stable",
+    "@minecraft/server": "2.13.0-beta.1.26.70-stable",
+    "@minecraft/server-admin": "1.0.0-beta.1.26.70-stable",
+    "@minecraft/server-editor": "0.1.0-beta.1.26.70-stable",
+    "@minecraft/server-gametest": "1.0.0-beta.1.26.70-stable",
+    "@minecraft/server-net": "1.0.0-beta.1.26.70-stable",
+    "@minecraft/server-ui": "2.5.0-beta.1.26.70-stable",
+    "@minecraft/vanilla-data": "1.26.70"
+  }
+}

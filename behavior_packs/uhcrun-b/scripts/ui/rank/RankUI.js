@@ -1,10 +1,10 @@
 import { ActionFormData } from '@minecraft/server-ui';
 import { CONFIG } from '../../constants/game.js';
-import { flushIfDirty, getAllPlayersSorted, getPlayerDeathStats, getPlayerKillStats, getTeamKillStats, getTeamsSorted } from '../../features/rank/RankData.js';
+import { getAllPlayersSorted, getPlayerDeathStats, getPlayerKillStats, getTeamKillStats, getTeamsSorted } from '../../features/rank/RankData.js';
 import { getRankTier } from '../../features/rank/RankTiers.js';
 import { TEAM_LOOKUP } from '../../features/team/State_Team.js';
-import { logError } from '../../shared/Util.js';
-import { go, setNav } from '../MenuRouter.js';
+import { go, setNav } from '../../shared/MenuRouter.js';
+import { showForm } from '../../shared/ShowForm.js';
 
 const RANK_PREFIXES = ['§6#1', '§f#2', '§e#3'];
 function rankPrefix(i) {
@@ -12,8 +12,9 @@ function rankPrefix(i) {
 }
 
 export function openRankMenu(player) {
-   flushIfDirty();
-
+   // Read-only: rank data lives in memory here. Writing it on menu open meant a
+   // full serialize + DP write on the game thread (RankData debounces its own
+   // saves now).
    const form = new ActionFormData();
    form.title(CONFIG.title);
    form.body('§6UHCRun26 | Ranks');
@@ -24,31 +25,26 @@ export function openRankMenu(player) {
    form.button('§5K/D/A', 'textures/ui/multiplayer_glyph_color.png');
    form.button('Back', 'textures/ui/wysiwyg_reset.png');
 
-   form
-      .show(player)
-      .then((res) => {
-         if (res.canceled || res.selection === undefined) return;
-         switch (res.selection) {
-            case 0:
-               openCurrentMatch(player);
-               break;
-            case 1:
-               openTeamPlacement(player);
-               break;
-            case 2:
-               openPlayerSurvival(player);
-               break;
-            case 3:
-               openKDABoard(player);
-               break;
-            case 4:
-               go(player, 'main');
-               break;
-         }
-      })
-      .catch((error) => {
-         logError('RankUI', 'Rank menu form failed', error);
-      });
+   showForm(player, form, 'RankUI', 'Rank menu form failed').then((res) => {
+      if (!res || res.selection === undefined) return;
+      switch (res.selection) {
+         case 0:
+            openCurrentMatch(player);
+            break;
+         case 1:
+            openTeamPlacement(player);
+            break;
+         case 2:
+            openPlayerSurvival(player);
+            break;
+         case 3:
+            openKDABoard(player);
+            break;
+         case 4:
+            go(player, 'main');
+            break;
+      }
+   });
 }
 
 function openCurrentMatch(player) {
@@ -100,15 +96,10 @@ function openCurrentMatch(player) {
    form.divider();
    form.button('Back', 'textures/ui/wysiwyg_reset.png');
 
-   form
-      .show(player)
-      .then((res) => {
-         if (res.canceled) return;
-         openRankMenu(player);
-      })
-      .catch((error) => {
-         logError('RankUI', 'Current Match form failed', error);
-      });
+   showForm(player, form, 'RankUI', 'Current Match form failed').then((res) => {
+      if (!res) return;
+      openRankMenu(player);
+   });
 }
 
 function openTeamPlacement(player) {
@@ -136,15 +127,10 @@ function openTeamPlacement(player) {
    form.divider();
    form.button('Back', 'textures/ui/wysiwyg_reset.png');
 
-   form
-      .show(player)
-      .then((res) => {
-         if (res.canceled) return;
-         openRankMenu(player);
-      })
-      .catch((error) => {
-         logError('RankUI', 'Team Placement form failed', error);
-      });
+   showForm(player, form, 'RankUI', 'Team Placement form failed').then((res) => {
+      if (!res) return;
+      openRankMenu(player);
+   });
 }
 
 function openPlayerSurvival(player) {
@@ -173,15 +159,10 @@ function openPlayerSurvival(player) {
    form.divider();
    form.button('Back', 'textures/ui/wysiwyg_reset.png');
 
-   form
-      .show(player)
-      .then((res) => {
-         if (res.canceled) return;
-         openRankMenu(player);
-      })
-      .catch((error) => {
-         logError('RankUI', 'Player Survival form failed', error);
-      });
+   showForm(player, form, 'RankUI', 'Player Survival form failed').then((res) => {
+      if (!res) return;
+      openRankMenu(player);
+   });
 }
 
 function openKDABoard(player) {
@@ -222,15 +203,10 @@ function openKDABoard(player) {
    form.divider();
    form.button('Back', 'textures/ui/wysiwyg_reset.png');
 
-   form
-      .show(player)
-      .then((res) => {
-         if (res.canceled) return;
-         openRankMenu(player);
-      })
-      .catch((error) => {
-         logError('RankUI', 'KDA Leaderboard form failed', error);
-      });
+   showForm(player, form, 'RankUI', 'KDA Leaderboard form failed').then((res) => {
+      if (!res) return;
+      openRankMenu(player);
+   });
 }
 
 setNav('rank', openRankMenu);

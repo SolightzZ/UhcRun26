@@ -1,22 +1,33 @@
 import { system } from '@minecraft/server';
-import { logError } from './Util.js';
+import { OpQueue } from './OpQueue.js';
+import { logError, safeTask } from './Util.js';
 
 const MAX_BATCH_SIZE = 10;
 
-const effectQueue = [];
+const effectQueue = new OpQueue();
 let flushTask = null;
 
-const removeQueue = [];
+const removeQueue = new OpQueue();
 let removeFlushTask = null;
 
 function scheduleFlush() {
    if (flushTask !== null) return;
-   flushTask = system.run(doFlush);
+   try {
+      flushTask = system.run(safeTask('EffectBatcher', doFlush));
+   } catch (error) {
+      flushTask = null;
+      logError('EffectBatcher', 'Failed to schedule addEffect flush', error);
+   }
 }
 
 function scheduleRemoveFlush() {
    if (removeFlushTask !== null) return;
-   removeFlushTask = system.run(doRemoveFlush);
+   try {
+      removeFlushTask = system.run(safeTask('EffectBatcher', doRemoveFlush));
+   } catch (error) {
+      removeFlushTask = null;
+      logError('EffectBatcher', 'Failed to schedule removeEffect flush', error);
+   }
 }
 
 export function enqueueAddEffect(player, effectType, duration, options = {}) {
@@ -46,7 +57,7 @@ function doFlush() {
    flushTask = null;
    if (effectQueue.length === 0) return;
 
-   const batch = effectQueue.splice(0, MAX_BATCH_SIZE);
+   const batch = effectQueue.take(MAX_BATCH_SIZE);
 
    for (let i = 0; i < batch.length; i++) {
       const { player, effectType, duration, options } = batch[i];
@@ -65,7 +76,7 @@ function doRemoveFlush() {
    removeFlushTask = null;
    if (removeQueue.length === 0) return;
 
-   const batch = removeQueue.splice(0, MAX_BATCH_SIZE);
+   const batch = removeQueue.take(MAX_BATCH_SIZE);
 
    for (let i = 0; i < batch.length; i++) {
       const { player, effectType } = batch[i];
@@ -78,4 +89,19 @@ function doRemoveFlush() {
    }
 
    if (removeQueue.length > 0) scheduleRemoveFlush();
+}
+
+// Test helper: drop the queued effects and cancel the pending flushes, so a
+// test starts with empty queues. The game does not call this.
+export function clearQueues() {
+   effectQueue.clear();
+   removeQueue.clear();
+   if (flushTask !== null) {
+      system.clearRun(flushTask);
+      flushTask = null;
+   }
+   if (removeFlushTask !== null) {
+      system.clearRun(removeFlushTask);
+      removeFlushTask = null;
+   }
 }

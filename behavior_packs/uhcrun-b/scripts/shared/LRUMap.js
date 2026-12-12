@@ -10,9 +10,18 @@ export class LRUMap {
    get(key) {
       if (!this._m.has(key)) return undefined;
       const val = this._m.get(key);
-      if (this._ttl > 0 && typeof val === 'number' && system.currentTick - val > this._ttl) {
-         this._m.delete(key);
-         return undefined;
+      if (this._ttl > 0 && typeof val === 'number') {
+         let tick;
+         try {
+            tick = system.currentTick;
+         } catch {
+            // Early execution: no tick clock yet, so keep the value.
+            return val;
+         }
+         if (tick - val > this._ttl) {
+            this._m.delete(key);
+            return undefined;
+         }
       }
       this._m.delete(key);
       this._m.set(key, val);

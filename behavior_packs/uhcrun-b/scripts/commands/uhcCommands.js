@@ -1,12 +1,36 @@
-import { Difficulty, world } from '@minecraft/server';
+import { Difficulty, PlayerWaypointsMode, system, world } from '@minecraft/server';
 import { SPAWN_CONFIG, TICKING_AREAS } from '../constants/game.js';
 import { spawnLeaderboardNPC, updateLeaderboard } from '../features/leaderboard/LeaderboardManager.js';
 import MatchManager from '../features/match/MatchManager.js';
 import { enqueueBroadcast } from '../shared/MessageBatcher.js';
-import { logError } from '../shared/Util.js';
+import { logError, safeTask } from '../shared/Util.js';
 import { confirmAction } from './confirmAction.js';
 import { beginLifecycle, endLifecycle } from './lifecycle.js';
 import { batch, cmd, end, setupOrReset } from './playerUtil.js';
+
+const SETUP_COMMANDS = TICKING_AREAS.concat(['clearspawnpoint @a', `setworldspawn ${SPAWN_CONFIG.worldSpawn}`]);
+const SETUP_COMMANDS_PER_TICK = 2;
+
+// Setup runs about 12 commands plus a structure load. Running them in one tick
+// froze the world while players were joining, so the command list is spread out
+// and the structure load gets a tick of its own before the player batch starts.
+function runSetupCommands(index, onDone) {
+   const end = Math.min(index + SETUP_COMMANDS_PER_TICK, SETUP_COMMANDS.length);
+   for (let i = index; i < end; i++) cmd(SETUP_COMMANDS[i]);
+
+   if (end < SETUP_COMMANDS.length) {
+      system.runTimeout(safeTask('UHC', () => runSetupCommands(end, onDone)), 1);
+      return;
+   }
+
+   system.runTimeout(
+      safeTask('UHC', () => {
+         cmd('structure load uhc1 569 100 569');
+         system.runTimeout(safeTask('UHC', onDone), 1);
+      }),
+      1,
+   );
+}
 
 export function uhcSetup(source) {
    confirmAction(
@@ -24,10 +48,6 @@ export function uhcSetup(source) {
                   '§7------------------------------',
             );
 
-            for (let i = 0, aLen = TICKING_AREAS.length; i < aLen; i++) {
-               cmd(TICKING_AREAS[i]);
-            }
-
             world.gameRules.sendCommandFeedback = false;
             world.gameRules.commandBlockOutput = false;
             world.gameRules.naturalRegeneration = true;
@@ -40,19 +60,19 @@ export function uhcSetup(source) {
             world.gameRules.doMobLoot = false;
             world.gameRules.spawnRadius = 1;
             world.gameRules.pvp = false;
-            world.gameRules.locatorBar = false;
+            // GameRules has no locatorBar property; the locator bar is set with
+            // playerWaypoints (off | everyone).
+            world.gameRules.playerWaypoints = PlayerWaypointsMode.Off;
             world.setDifficulty(Difficulty.Peaceful);
 
-            cmd('clearspawnpoint @a');
-            cmd(`setworldspawn ${SPAWN_CONFIG.worldSpawn}`);
-            cmd('structure load uhc1 569 100 569');
-
-            batch({
-               step: setupOrReset,
-               budget: 1,
-               onDone: () => {
-                  endLifecycle('setup');
-               },
+            runSetupCommands(0, () => {
+               batch({
+                  step: setupOrReset,
+                  budget: 3,
+                  onDone: () => {
+                     endLifecycle('setup');
+                  },
+               });
             });
 
             spawnLeaderboardNPC();
@@ -88,10 +108,11 @@ export function uhcReset(source) {
             world.gameRules.doMobLoot = false;
             world.gameRules.pvp = false;
             world.setDifficulty(Difficulty.Peaceful);
+            cmd('gamerule invisiblearmor false');
 
             batch({
                step: setupOrReset,
-               budget: 1,
+               budget: 3,
                onDone: () => {
                   endLifecycle('reset');
                },
@@ -159,12 +180,13 @@ export function uhcEnd(source) {
             world.gameRules.showCoordinates = false;
             world.gameRules.naturalRegeneration = true;
             world.setDifficulty(Difficulty.Peaceful);
+            cmd('gamerule invisiblearmor false');
 
             cmd('clearspawnpoint @a');
             cmd(`setworldspawn ${SPAWN_CONFIG.worldSpawn}`);
             batch({
                step: end,
-               budget: 1,
+               budget: 3,
                onDone: () => {
                   endLifecycle('end');
                },

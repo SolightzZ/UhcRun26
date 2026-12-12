@@ -1,18 +1,18 @@
 {
    "format_version": 2,
    "header": {
-      "name": "UHCRun Bedrock [26BETA06]",
+      "name": "UHCRun Bedrock [26BETA07]",
       "description": "By https://github.com/SolightzZ",
-      "min_engine_version": [1, 26, 50],
+      "min_engine_version": [1, 26, 70],
       "uuid": "c336df36-6023-4f77-8dce-9ff86ef835b3",
-      "version": [1, 0, 6]
+      "version": [1, 0, 7]
    },
    "modules": [
       {
-         "description": "UHCRUN JS26BETA6",
+         "description": "UHCRUN JS26BETA7",
          "type": "data",
          "uuid": "c03538d6-d4ef-4a2c-bcd0-da4f6abd7d3c",
-         "version": [1, 0, 5]
+         "version": [1, 0, 6]
       },
       {
          "type": "script",
@@ -25,11 +25,11 @@
    "dependencies": [
       {
          "module_name": "@minecraft/server",
-         "version": "2.11.0-beta"
+         "version": "2.13.0-beta"
       },
       {
          "module_name": "@minecraft/server-ui",
-         "version": "2.3.0-beta"
+         "version": "2.5.0-beta"
       }
    ]
 }

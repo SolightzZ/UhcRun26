@@ -1,5 +1,7 @@
 import { BlockPermutation } from '@minecraft/server';
+import { Cooldown } from '../../shared/components/Cooldown.js';
 import { LRUMap } from '../../shared/LRUMap.js';
+import { OpQueue } from '../../shared/OpQueue.js';
 
 class Model {
    CONFIG = Object.freeze({
@@ -37,10 +39,12 @@ class Model {
    LEAF_SCAN_BATCH_SIZE = 50;
    ITEM_BATCH_THRESHOLD = 8;
 
-   lastFellTick = new LRUMap(70);
    playerJobCount = new LRUMap(70);
    lastEnqueueTick = new LRUMap(70);
-   jobQueue = [];
+   // One cooldown per player. It starts only when a job is accepted, so a
+   // dropped job (queue full, too many jobs) does not burn the window.
+   enqueueCooldown = new Cooldown(this.CONFIG.COOLDOWN_TICKS, this.lastEnqueueTick);
+   jobQueue = new OpQueue();
    activeJobs = 0;
    schedulerPending = false;
    lastScheduledPlayerId = null;

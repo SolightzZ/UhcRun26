@@ -1,4 +1,23 @@
 import { GameMode, world } from '@minecraft/server';
+import { handleAsync, logError, UhcError } from './ErrorHandler.js';
+
+// Error helpers live in shared/ErrorHandler.js. Re-export here so existing
+// imports from Util.js keep working.
+export {
+   assert,
+   describeError,
+   handleAsync,
+   isUhcError,
+   logError,
+   logWarn,
+   propagate,
+   rethrow,
+   safeTask,
+   toError,
+   tryAsync,
+   tryCatch,
+   UhcError,
+} from './ErrorHandler.js';
 
 export const COMPASS_ITEM = 'minecraft:compass';
 export const SND_BASS = 'note.bassattack';
@@ -7,9 +26,25 @@ export const TEX_CANCEL = 'textures/ui/wysiwyg_reset.png';
 export const TEX_HEART = 'textures/ui/heart_new';
 export const TEX_BARRIER = 'textures/blocks/barrier';
 
+// One clock for every timing path. performance.now() gives fractions of a
+// millisecond; Date.now() (whole milliseconds) is the fallback when the engine
+// does not provide it.
+export function nowMs() {
+   if (typeof performance !== 'undefined' && typeof performance.now === 'function') return performance.now();
+   return Date.now();
+}
+
 let _overworld = null;
 export function getOverworld() {
-   return _overworld ?? (_overworld = world.getDimension('overworld'));
+   if (_overworld) return _overworld;
+   try {
+      _overworld = world.getDimension('overworld');
+      return _overworld;
+   } catch (error) {
+      // Not ready yet (early execution): log, then let the error propagate.
+      logError('Util', 'getOverworld failed', error);
+      throw new UhcError('Overworld is not available yet', 'DIMENSION_NOT_READY', error);
+   }
 }
 export function getSafeDimension(player) {
    return player.dimension ?? getOverworld();
@@ -39,6 +74,14 @@ export function applyKnockbackXZ(entity, nx, nz, horizontal, vertical, maxHorizo
    }
 }
 
+// Push an entity away from the direction `source` is looking.
+export function applyKnockbackFromView(entity, source, horizontal, vertical, maxHorizontal = KB.maxHorizontal) {
+   const dir = source?.getViewDirection?.();
+   if (!dir) return;
+   const { nx, nz } = normalizeXZ(dir.x, dir.z);
+   applyKnockbackXZ(entity, nx, nz, horizontal, vertical, maxHorizontal);
+}
+
 export function applyKnockbackFromDelta(entity, fromX, fromZ, toX, toZ, horizontal, vertical, maxHorizontal = KB.maxHorizontal) {
    const { nx, nz } = normalizeXZ(toX - fromX, toZ - fromZ);
    applyKnockbackXZ(entity, nx, nz, horizontal, vertical, maxHorizontal);
@@ -59,6 +102,21 @@ export function utf8ByteLength(str) {
    return len;
 }
 
+// Cheap guard for Dynamic Property size limits. One UTF-16 code unit encodes to
+// at most 3 UTF-8 bytes (a surrogate pair is 2 units -> 4 bytes), so
+// `str.length * 3` is a safe upper bound. Payloads that pass that check skip the
+// O(n) exact count entirely; only near-limit payloads pay for it.
+export function fitsUtf8ByteLimit(str, limit) {
+   if (typeof str !== 'string') return true;
+   if (str.length * 3 <= limit) return true;
+   return utf8ByteLength(str) <= limit;
+}
+
+// Remove Bedrock colour codes (§ + one character) from a display name.
+export function stripColors(text) {
+   return typeof text === 'string' ? text.replace(/§./g, '') : '';
+}
+
 export function randomInt(min, max) {
    return (Math.random() * (max - min + 1) + min) | 0;
 }
@@ -75,7 +133,8 @@ export function isValidEntity(entity) {
 export function runEventHandlers(handlers, event) {
    for (let i = 0; i < handlers.length; i++) {
       try {
-         handlers[i](event);
+         const result = handlers[i](event);
+         handleAsync(result, 'EventHandler', 'async handler rejected');
       } catch (error) {
          logError('EventHandler', 'handler ' + i + ' error', error);
       }
@@ -117,15 +176,6 @@ export function createItemQueryOptions(x, y, z, maxDistance = 16) {
       location: { x, y, z },
       maxDistance,
    };
-}
-
-export function logError(tag, message, error) {
-   const errStr = error instanceof Error ? `${error.message}\n${error.stack ?? ''}` : String(error);
-   console.error(`[${tag}] ${message}:`, errStr);
-}
-
-export function logWarn(tag, message) {
-   console.warn(`[${tag}] ${message}`);
 }
 
 export function setSurvival(player) {
